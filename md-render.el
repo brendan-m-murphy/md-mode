@@ -68,14 +68,17 @@
 (cl-defun md-render-replace-markup (&key force (render-images t)
                                          (highlight-blocks t)
                                          image-cache-directory
-                                         defer-tables)
+                                         defer-tables inline-renderer)
   "Render the Markdown in the current buffer in place.
 Rendering resumes where the previous call stopped; with FORCE, the
 whole buffer is scanned again.  RENDER-IMAGES displays images and
 HIGHLIGHT-BLOCKS fontifies fenced code in its language.  Remote images
 are downloaded into IMAGE-CACHE-DIRECTORY when it is non-nil.  With
 DEFER-TABLES, tables keep their styled source so that a
-`md-render-table-widget' can lay them out."
+`md-render-table-widget' can lay them out.  INLINE-RENDERER, if
+non-nil, is a function called with no arguments on the narrowed
+Markdown source in place of the default emphasis and link passes.
+Use it on fresh source, before any markup has been rendered."
   (save-excursion
     (when force
       (with-silent-modifications
@@ -89,6 +92,8 @@ DEFER-TABLES, tables keep their styled source so that a
       (save-restriction
         (narrow-to-region start (point-max))
         (md-render--clear-layout-state)
+        (when inline-renderer
+          (funcall inline-renderer))
         (let* ((context (md-render-context))
                (source-ranges (md-render-sort-ranges
                                (md-render--block-ranges
@@ -103,11 +108,13 @@ DEFER-TABLES, tables keep their styled source so that a
                 watermarks (delq nil (mapcar (lambda (result)
                                                (alist-get :watermark result))
                                              results)))
-          (md-render--style-emphasis avoid-ranges)
+          (unless inline-renderer
+            (md-render--style-emphasis avoid-ranges))
           (md-render--style-headings avoid-ranges)
           (md-render--style-inline-code (alist-get :code-spans context)
                                         source-ranges)
-          (md-render--style-links avoid-ranges)
+          (unless inline-renderer
+            (md-render--style-links avoid-ranges))
           (when render-images
             (md-render--style-images avoid-ranges image-cache-directory)
             (md-render--style-image-paths avoid-ranges))

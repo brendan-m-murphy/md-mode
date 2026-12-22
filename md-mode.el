@@ -44,6 +44,8 @@
 (require 'text-property-search)
 (require 'textui)
 
+(autoload 'md-render-pandoc-inline "md-render-pandoc")
+
 (defgroup md nil
   "Edit and render Markdown buffers."
   :group 'text)
@@ -76,6 +78,13 @@ CHAR-TICK and the accessible MIN and MAX positions determine validity.")
   "When non-nil, fold front matter when entering `md-mode'."
   :type 'boolean
   :group 'md)
+
+(defcustom md-mode-pandoc-preview nil
+  "Whether to use Pandoc for links and emphasis in the rendered view.
+Requires Pandoc on PATH and Emacs built with libxml2."
+  :type 'boolean
+  :group 'md)
+(make-variable-buffer-local 'md-mode-pandoc-preview)
 
 (defcustom md-mode-table-relayout-delay 0.15
   "Seconds of idle time before rendered tables follow a window resize.
@@ -2573,7 +2582,9 @@ When FORCE is non-nil, relayout even when the character width is unchanged."
         ;; at their start, near the original reading position.
         (save-excursion
           (with-silent-modifications
-            (md-render-replace-markup :force t :defer-tables t)
+            (md-render-replace-markup
+             :force t :defer-tables t
+             :inline-renderer (and md-mode-pandoc-preview #'md-render-pandoc-inline))
             (md-mode--attach-table-widgets))))
       (md-mode--set-rendered-p t)
       (md-mode--scale-heading-fallback-font)
@@ -2630,6 +2641,24 @@ Reset the pending state on every save, including retries after a failure."
     (user-error "Not in rendered view"))
   (md-mode-show-source)
   (md-mode-render))
+
+;;;###autoload
+(defun md-mode-toggle-pandoc-preview ()
+  "Switch between Pandoc and native inline rendering in this buffer."
+  (interactive)
+  (unless (derived-mode-p 'md-mode)
+    (user-error "Open a Markdown file in md-mode first"))
+  (let ((previous md-mode-pandoc-preview))
+    (unless (or previous (and (executable-find "pandoc") (libxml-available-p)))
+      (user-error "Pandoc previews require Pandoc on PATH and Emacs with libxml2"))
+    (setq-local md-mode-pandoc-preview (not previous))
+    (condition-case err
+        (if md-mode--rendered-p (md-mode-refresh-render) (md-mode-render))
+      (error
+       (setq-local md-mode-pandoc-preview previous)
+       (signal (car err) (cdr err)))))
+  (message "Markdown preview uses %s for links and emphasis"
+           (if md-mode-pandoc-preview "Pandoc" "the native renderer")))
 
 ;;;###autoload
 (defun md-mode-toggle-markup ()

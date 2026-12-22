@@ -173,6 +173,15 @@ the source view is restored.
 | g          | Re-render from the current Markdown source  |
 | C-c C-v    | Return to the editable source view           |
 
+#### Experimental Pandoc inline parsing
+
+With Pandoc on PATH and an Emacs build with libxml2, use
+`M-x md-mode-toggle-pandoc-preview` to try Pandoc's `gfm+sourcepos` reader
+for links and emphasis in the current buffer. Run the command again to
+switch back to the default parser. Tables, blocks, images and math still
+use md-mode's renderer. Returning to the editable view restores the
+original Markdown.
+
 ### Lists and tasks
 
 | Key              | Action                                   |
@@ -437,7 +446,7 @@ Run the complete test suite:
 
 ```sh
 emacs -Q --batch -L . -L /path/to/textui \
-  -l test/md-mode-tests.el \
+  -l test/md-mode-tests.el -l test/md-render-pandoc-tests.el \
   -f ert-run-tests-batch-and-exit
 ```
 
