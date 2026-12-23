@@ -571,6 +571,28 @@ Inside code and raw HTML, only consume the existing container prefix."
     (when (< start end) (push (cons start end) cells))
     cells))
 
+(defconst md-parse-inline--fence-opener
+  (rx (or (seq (group (>= 3 "`")) (* (not (any "`\n"))))
+          (seq (group (>= 3 "~")) (* nonl)))
+      line-end)
+  "Match a fence opener and capture its backticks or tildes.")
+
+(defconst md-parse-inline--heading-or-break
+  (rx (or (seq (** 1 6 "#") (or blank line-end))
+          (seq (or (seq (+ "=") (* blank)) (seq (+ "-") (* blank))
+                   (>= 3 (seq "-" (* blank)))
+                   (>= 3 (seq "*" (* blank)))
+                   (>= 3 (seq "_" (* blank))))
+               line-end)))
+  "Match a heading, heading underline or thematic break.")
+
+(defun md-parse-inline--interrupts-item-p ()
+  "Detect a block opener on an outdented line after a list item."
+  (or (looking-at-p md-parse-inline--fence-opener)
+      (looking-at-p md-parse-inline--heading-or-break)
+      (md-parse-inline--html-block t)
+      (save-excursion (md-parse-inline--item-indent nil))))
+
 (defun md-parse-inline--blocks (references)
   "Collect REFERENCES and return prose ranges, excluding code and HTML.
 Item columns are relative to the quote prefix.  Keep them across blank
@@ -596,15 +618,17 @@ lines so indentation is measured from the enclosing item."
           (skip-chars-forward " \t")
           (setq indent (- (current-column) base))
           (unless (eolp)
-            ;; A lazy continuation can be less indented than its item.
-            (when (or (not start)
-                      (looking-at-p (rx (or (any "*+-") (seq (** 1 9 digit) (any ".)")))
-                                        (or blank line-end))))
+            ;; Close outdented containers before opening a fence or HTML
+            ;; block.  Otherwise the next line can clear the new block.
+            (when (and items (< indent (car items))
+                       (or (not start) (md-parse-inline--interrupts-item-p)))
               (while (and items (< indent (car items)))
                 (leave-container)
                 (pop items)))
             (when (and (not fence) (not html)
                        (< (- indent (or (car items) 0)) 4)
+                       ;; A spaced thematic break can resemble a list.
+                       (not (looking-at-p md-parse-inline--heading-or-break))
                        (setq item (md-parse-inline--item-indent start)))
               (flush)
               (push (- item base) items)
@@ -622,10 +646,7 @@ lines so indentation is measured from the enclosing item."
                       (re-search-forward html (pos-eol) t))
               (setq html nil)))
            ((or (eolp) (and (not start) (>= indent 4))) (flush))
-           ((and (< indent 4)
-                 (looking-at (rx (or (seq (group (>= 3 "`")) (* (not (any "`\n"))))
-                                     (seq (group (>= 3 "~")) (* nonl)))
-                                 line-end)))
+           ((and (< indent 4) (looking-at md-parse-inline--fence-opener))
             (flush)
             (let ((run (or (match-string 1) (match-string 2))))
               (setq fence (concat run (substring run -1) "*[ \t]*$"))))
@@ -640,10 +661,7 @@ lines so indentation is measured from the enclosing item."
                            (md-parse-inline--table-header-p quotes)))
             (flush)
             (setq table t blocks (nconc (md-parse-inline--cells) blocks)))
-           ((looking-at-p
-             (rx (or (seq (** 1 6 "#") blank)
-                     (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
-                          (* blank) line-end))))
+           ((looking-at-p md-parse-inline--heading-or-break)
             (flush)
             (push (cons (point) (pos-eol)) blocks))
            ((not start) (setq start (point)))))

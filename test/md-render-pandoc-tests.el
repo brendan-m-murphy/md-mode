@@ -408,6 +408,33 @@
       (md-mode-show-source)
       (should (equal source (buffer-string))))))
 
+(ert-deftest md-render-elisp-test-list-block-interruptions ()
+  "End outdented items before a new block takes over the scanner."
+  (dolist (block '("```bash\nx = *p*\n```" "~~~\n*p*\n~~~"
+                   "<div>\n*p*\n</div>" "<!-- c\n\n*p*\n-->"
+                   "# Heading" "---" "___" "***" "- - -" "* * *" "_ _ _"))
+    (ert-info (block)
+      (with-temp-buffer
+        (insert "1. Install:\n" block "\n\n    code *hidden*\n\n"
+                "Then *read* the [docs](u).\n")
+        (let ((spans (md-parse-inline)))
+          (should (= (length spans) 2))
+          (should (member '(em "read" nil)
+                          (cl-loop for (kind _ left right _ url) in spans
+                                   collect (list kind (buffer-substring left right) url))))
+          (should (equal (nth 5 (assq 'link spans)) "u")))))))
+
+(ert-deftest md-render-elisp-test-list-block-depth ()
+  "Keep the parent item and lazy continuation text inside its paragraph."
+  (with-temp-buffer
+    (insert "- outer\n  - inner\n  ```\n  *hidden*\n  ```\n\n"
+            "    *outer*\n\n      *code*\n\n"
+            "- *one\n```inline``` two*\n\n"
+            "> - quoted\n> ~~~\n> *hidden*\n> ~~~\n>\n> *after*\n")
+    (should (equal (cl-loop for (kind _ left right) in (md-parse-inline)
+                            collect (list kind (buffer-substring left right)))
+                   '((em "outer") (em "one\n```inline``` two") (em "after"))))))
+
 (ert-deftest md-render-elisp-test-lazy-footnote ()
   "Keep a wrapped label together when footnote text loses indentation."
   (with-temp-buffer
