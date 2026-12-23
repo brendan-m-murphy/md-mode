@@ -12,6 +12,7 @@
 (require 'ert)
 (require 'md-mode)
 (require 'subr-x)
+(require 'text-property-search)
 
 (defun md-render-pandoc-tests--property-at (text property)
   "Return PROPERTY at the start of TEXT in the current buffer."
@@ -71,6 +72,48 @@
       (should-not md-mode-pandoc-preview)
       (md-mode-show-source)
       (should (equal source (buffer-substring-no-properties (point-min) (point-max)))))))
+
+(ert-deftest md-render-pandoc-test-inline-math-in-table ()
+  "Keep cached inline math images in a table with either parser."
+  (skip-unless (and (executable-find "pandoc") (libxml-available-p)))
+  (let ((source (concat "| Quantity | Note |\n"
+                        "| --- | --- |\n"
+                        "| Mix $a_1$ and $b_2$ here | Example |\n"))
+        (md-render-cache-directory (make-temp-file "md-table-math-test-" t)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                  ((symbol-function 'window-font-width) (lambda (&rest _) 8))
+                  ((symbol-function 'md-render--table-char-pixel-width) (lambda (_) 8))
+                  ((symbol-function 'md-render--table-measure-string)
+                   (lambda (string _) (* 8 (string-width string))))
+                  ((symbol-function 'md-render--available-backends)
+                   (lambda () '(math)))
+                  ((symbol-function 'create-image)
+                   (lambda (file &rest _) (list 'image :type 'svg :file file))))
+          (with-temp-buffer
+            (insert source)
+            (md-mode)
+            (let ((files (mapcar (lambda (math)
+                                   (md-render--media-cache-file 'math math))
+                                 '("$a_1$" "$b_2$"))))
+              ;; Supply cached previews without invoking a TeX installation.
+              (dolist (file files)
+                (with-temp-file file (insert "Mock preview.")))
+              (dolist (pandoc '(nil t))
+                (setq-local md-mode-pandoc-preview pandoc)
+                (md-mode-render)
+                (dolist (file files)
+                  (goto-char (point-min))
+                  (let ((match (text-property-search-forward
+                                'md-render-media-file file #'equal)))
+                    (should match)
+                    (let ((position (prop-match-beginning match)))
+                      (should (get-text-property position 'md-render-table-source))
+                      (should (equal (get-text-property position 'display)
+                                     (list 'image :type 'svg :file file))))))
+                (md-mode-show-source)
+                (should (equal source (buffer-string)))))))
+      (delete-directory md-render-cache-directory t))))
 
 (provide 'md-render-pandoc-tests)
 ;;; md-render-pandoc-tests.el ends here
