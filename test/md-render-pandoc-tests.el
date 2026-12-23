@@ -108,6 +108,7 @@
                  "**wrap\nhere** and [a reference][ref].\n\n"
                  "a `**code**` b **ok** and $5 **between prices** $8\n\n"
                  "[ref][] [REF] [name][ref]\n\n"
+                 "[`code` in a label\n](guide.md)\n\n"
                  "See <https://example.org> and https://example.org/a(b).\n\n"
                  "text <a@example.com> and a@example.com\n\n"
                  "see:ftp://a.b/a(x). [www.x.y/a] and www.x.y/b&hl;!\n\n"
@@ -287,6 +288,100 @@
       (pcase-let ((`(,kind ,_start ,left ,right ,_end) (car spans)))
         (should (eq kind 'strong))
         (should (equal "good" (buffer-substring left right)))))))
+
+(ert-deftest md-render-elisp-test-list-continuations ()
+  "Use the item content column for continuation paragraphs and code."
+  (let ((source (concat "- item\n\n    para *visible* [one](u)\n\n"
+                        "      *code* [hidden](bad)\n\n"
+                        "    - nested **bold**\n\n      [ref]: /nested\n\n"
+                        "  back [ref]\n\noutside\n\n    *top-code*\n\n"
+                        "10. item\n\n    [ordered](ok)\n\n        *more-code*\n\n"
+                        "- tab\n\n\t*tabbed*\n\n"
+                        "[^n]: note\n\n    *footnote* [two](v)\n\n"
+                        "        [hidden](bad)\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (set-buffer-modified-p nil)
+      (md-mode-toggle-elisp-preview)
+      (dolist (text '("visible" "tabbed" "footnote"))
+        (ert-info (text)
+          (should (eq (md-render-pandoc-tests--property-at text 'face)
+                      'md-render-italic))))
+      (should (eq (md-render-pandoc-tests--property-at "bold" 'face)
+                  'md-render-bold))
+      (pcase-dolist (`(,text ,target) '(("one" "u") ("back [ref]" nil)
+                                        ("ref]\n\noutside" "/nested")
+                                        ("ordered" "ok") ("two" "v")
+                                        ("hidden" nil)))
+        (ert-info (text)
+          (should (equal (md-render-pandoc-tests--property-at text 'md-render-url)
+                         target))))
+      (dolist (text '("code" "top-code" "more-code"))
+        (should-not (md-render-pandoc-tests--property-at text 'face)))
+      (should-not (buffer-modified-p))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-render-elisp-test-lazy-footnote ()
+  "Keep a wrapped label together when footnote text loses indentation."
+  (with-temp-buffer
+    (insert "[^n]: A [wrapped\n  label](url).\n\n    *more*\n\n"
+            "ordinary\n\n    *code*\n")
+    (let ((spans (md-parse-inline)))
+      (should (equal (mapcar #'car spans) '(link em)))
+      (should (equal (nth 5 (car spans)) "url")))))
+
+(ert-deftest md-render-elisp-test-quote-continuations ()
+  "Respect quoted fences and allow wrapped labels and emphasis in prose."
+  (with-temp-buffer
+    (insert "```md\n> *example* [quoted](x)\n```\n\n"
+            "> ```md\n> *literal* [hidden](x)\n> > *nested*\n> ```\n"
+            "> *wrapped\n> text* [a\n> link](url)\n>\n"
+            "> > ~~~\n> > **literal**\n> > ~~~\n"
+            "> *separate\n>\n> paragraphs*\n"
+            "> ```\n> [hidden](x)\n\n[after](ok)\n")
+    (let ((spans (sort (md-parse-inline) (lambda (a b) (< (cadr a) (cadr b))))))
+      (should (equal (mapcar #'car spans) '(em link link)))
+      (should (equal (mapcar (lambda (span) (nth 5 span)) spans)
+                     '(nil "url" "ok"))))))
+
+(ert-deftest md-render-elisp-test-table-cell-boundaries ()
+  "Isolate cells while keeping escaped pipes and ordinary prose intact."
+  (dolist (edges '(nil t))
+    (with-temp-buffer
+      (dolist (line '("*x | y*" "--- | ---" "[z | w](bad)"
+                      "*a\\|b* | [good](url)" "x\\\\|*right*"))
+        (insert (if edges "| " "") line (if edges " |" "") "\n"))
+      (insert "\nA *pipe | in prose*.\n\n> | A | B |\n> | - | - |\n"
+              "> | *x | y* |\n")
+      (let ((spans (md-parse-inline)))
+        (should (equal (mapcar #'car spans) '(em link em em)))
+        (should (equal (nth 5 (cadr spans)) "url"))))))
+
+(ert-deftest md-render-elisp-test-ordered-interruption ()
+  "Only an ordered list starting at one may interrupt a paragraph."
+  (with-temp-buffer
+    (insert "It was *in\n2020. It* was\n\n*before\n1. after*\n\n"
+            "It was **in\n2) May**\n\n*before\n1) after*\n")
+    (should (equal (mapcar #'car (md-parse-inline)) '(em strong)))))
+
+(ert-deftest md-render-elisp-test-nested-label-autolinks ()
+  "Prefer an explicit destination even with nested brackets in the label."
+  (with-temp-buffer
+    (insert "[[a] http://x.com b](y) [[a] www.x.com][r] "
+            "[x@y.org [b]](z) [[a] http://x.com b]\n\n[r]: /ref\n")
+    (should (equal (mapcar (lambda (s) (nth 5 s)) (md-parse-inline))
+                   '("y" "/ref" "z" "http://x.com")))))
+
+(ert-deftest md-render-elisp-test-destination-depth ()
+  "Bound nested destination scans and recover at subsequent good links."
+  (with-temp-buffer
+    (let ((url (concat (make-string 32 ?\() "ok" (make-string 32 ?\)))))
+      (insert "[ok](" url ") [deep]((" url ")) "
+              (apply #'concat (make-list 1024 "[a](")) "[end](final)")
+      (should (equal (mapcar (lambda (s) (nth 5 s)) (md-parse-inline))
+                     (list url "final"))))))
 
 (ert-deftest md-render-elisp-test-reference-lines ()
   "Resolve forward links and skip all lines of a valid definition."

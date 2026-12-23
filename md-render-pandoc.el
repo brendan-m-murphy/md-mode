@@ -122,7 +122,7 @@
        ((and (eq opening ?\[) content)
         (let ((close (save-excursion
                        (goto-char (cdr content))
-                       (skip-chars-forward " \t" end)
+                       (skip-chars-forward " \t\n\r" end)
                        (point))))
           (when (and (< close end) (eq (char-after close) ?\]))
             (setq left (1+ begin) right close))))

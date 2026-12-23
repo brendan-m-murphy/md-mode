@@ -397,7 +397,7 @@ and closes with the next `---' or `...' line.  Narrowing is ignored."
 ;;;; Fenced blocks and code spans
 
 (defconst md-render--fence-line-regexp
-  "^[ \t]*\\(`\\{3,\\}\\)[ \t]*\\([[:alnum:]+#-]*\\).*$"
+  "^[ \t]*\\(`\\{3,\\}\\)[ \t]*\\([[:alnum:]+#-]*\\)[^`\n]*$"
   "Regexp for a line that opens or closes a fenced block.")
 
 (defun md-render--block-descriptor (language start end body)

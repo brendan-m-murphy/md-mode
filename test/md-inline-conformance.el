@@ -209,6 +209,22 @@ Return (RESULT EXPECTED ACTUAL FIRST-DIFFERENCE)."
              for elisp in actual
              do (ert-info (name) (should (equal pandoc elisp))))))
 
+(ert-deftest md-inline-conformance-documents ()
+  "Check inline preview properties across complete Pandoc documents."
+  (let ((directory (or (getenv "PANDOC_DIR")
+                       (expand-file-name "pandoc" md-inline-conformance--root))))
+    (dolist (file '("MANUAL.txt" "doc/filters.md" "doc/lua-filters.md" "doc/faqs.md"))
+      (ert-info (file)
+        (let* ((source (with-temp-buffer
+                         (insert-file-contents (expand-file-name file directory))
+                         (buffer-string)))
+               (expected (md-inline-conformance--preview source #'md-render-pandoc-inline))
+               (actual (md-inline-conformance--preview source #'md-render-elisp-inline))
+               (offset (cl-mismatch expected actual :test #'equal)))
+          (when offset
+            (ert-fail (format "%s differs on line %d" file
+                              (1+ (cl-count ?\n source :end offset))))))))))
+
 (ert-deftest md-inline-conformance-upstream ()
   "Detect changes in the known differences, including improvements."
   (pcase-let ((`(,totals . ,differences) (md-inline-conformance-report)))

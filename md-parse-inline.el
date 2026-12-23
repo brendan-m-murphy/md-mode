@@ -73,7 +73,10 @@
             (pcase (char-after)
               (?\\ (forward-char)
                    (when (memq (char-after) '(?\\ ?\( ?\))) (forward-char)))
-              (?\( (cl-incf depth) (forward-char))
+              (?\( ;; Limit rescanning on repeated unclosed link targets.
+               (when (= depth 32) (throw 'end nil))
+               (cl-incf depth)
+               (forward-char))
               (?\) (if (zerop depth) (throw 'end nil)
                      (cl-decf depth) (forward-char)))
               (_ (throw 'end nil)))))
@@ -394,6 +397,19 @@ Do not scan back past FLOOR into escaped text or a previous link."
                                   (point)))))))
         (goto-char end)))))
 
+(defun md-parse-inline--explicit-label-p (open references)
+  "Check for a link from OPEN, allowing nested brackets and REFERENCES.
+Bound this lookahead to the reference label limit."
+  (save-excursion
+    (goto-char (1+ open))
+    (let ((limit (min (point-max) (+ open 1001))) (depth 1))
+      (while (and (> depth 0) (re-search-forward (rx (any "[]\\")) limit t))
+        (pcase (char-before)
+          (?\\ (when (< (point) limit) (forward-char)))
+          (?\[ (cl-incf depth))
+          (?\] (cl-decf depth))))
+      (and (zerop depth) (md-parse-inline--link open references)))))
+
 (defun md-parse-inline--paragraph (references)
   "Parse one narrowed paragraph with REFERENCES and return inline spans."
   (goto-char (point-min))
@@ -439,11 +455,8 @@ Do not scan back past FLOOR into escaped text or a previous link."
           (_
            ;; An explicit destination takes precedence over a URL-like label.
            (unless (and brackets
-                        (save-excursion
-                          (goto-char (caar brackets))
-                          (when (looking-at md-parse-inline--label)
-                            (goto-char (match-end 0))
-                            (md-parse-inline--link (caar brackets) references))))
+                        (md-parse-inline--explicit-label-p
+                         (caar brackets) references))
              (when-let* ((link (md-parse-inline--bare-autolink start email-floor)))
                ;; Underscores in the local part belong to the address.
                (while (and runs (>= (md-parse-inline--run-start (car runs))
@@ -456,12 +469,8 @@ Do not scan back past FLOOR into escaped text or a previous link."
 ;;;; Paragraph boundaries and reference definitions
 
 (defconst md-parse-inline--definition
-  (concat (rx (** 0 3 " ")
-              (opt (group (or ">" (seq (or (any "*+-") (seq (+ digit) (any ".)")))
-                                       blank)))
-                   (** 0 3 " ")))
-          md-parse-inline--label ":")
-  "Match an optional container marker and a reference definition label.")
+  (concat md-parse-inline--label ":")
+  "Match a reference definition label after any container prefixes.")
 
 (defun md-parse-inline--definition-block-p (start end quoted)
   "Return non-nil if START to END stays in one paragraph.
@@ -481,22 +490,19 @@ Allow continuation markers in a QUOTED definition."
                           (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
                                (* blank) line-end))))))))
 
-(defun md-parse-inline--read-definition (references paragraph)
-  "Record a definition at point in REFERENCES and return its final line end.
-Only a new container may interrupt an open PARAGRAPH."
+(defun md-parse-inline--read-definition (references quoted)
+  "Record a definition in REFERENCES and return its final line end.
+Allow quote prefixes on continuation lines when QUOTED."
   (save-excursion
     (when (looking-at md-parse-inline--definition)
-      (let* ((start (point))
-             (container (match-string-no-properties 1))
-             (quoted (equal container ">"))
-             (label (match-string-no-properties 2)))
+      (let ((start (point))
+            (label (match-string-no-properties 1)))
         (goto-char (match-end 0))
         (when quoted
           (setq label (replace-regexp-in-string
                        (rx "\n" (** 0 3 " ") ">") "\n" label)))
-        (when-let* (((or (not paragraph) container))
-                    ;; Single-line footnote definitions belong to GFM.
-                    ((not (string-match-p (rx string-start "^" (+ nonl) string-end)
+        ;; Single-line footnote definitions belong to GFM.
+        (when-let* (((not (string-match-p (rx string-start "^" (+ nonl) string-end)
                                           label)))
                     (key (md-parse-inline--key label))
                     (url (md-parse-inline--target t quoted))
@@ -505,48 +511,138 @@ Only a new container may interrupt an open PARAGRAPH."
             (puthash key url references))
           (point))))))
 
+(defun md-parse-inline--item-indent (paragraph)
+  "Advance past an item marker and return its content column.
+Only a number equal to one can interrupt PARAGRAPH.  Five or more
+spaces after the marker mean one space of padding followed by code."
+  (cond
+   ((looking-at (rx "[^" (+ (not (any "]\n"))) "]:" (or blank line-end)))
+    (prog1 (+ (current-column) 4)
+      (goto-char (match-end 0))))
+   ((and (looking-at (rx (or (any "*+-") (seq (group (** 1 9 digit)) (any ".)")))
+                         (or blank line-end)))
+         (or (not paragraph)
+             (and (not (save-excursion
+                         (goto-char (match-end 0))
+                         (looking-at-p (rx (* blank) line-end))))
+                  (or (not (match-beginning 1))
+                      (= (string-to-number (match-string 1)) 1)))))
+    (goto-char (match-end 0))
+    (let ((column (current-column)))
+      (skip-chars-forward " \t")
+      (if (or (eolp) (> (- (current-column) column) 3))
+          column
+        (current-column))))))
+
+(defun md-parse-inline--quote-depth (&optional limit)
+  "Skip up to LIMIT quote prefixes and return the number skipped.
+Inside code and raw HTML, only consume the existing container prefix."
+  (let ((depth 0))
+    (while (and (or (not limit) (< depth limit))
+                (looking-at (rx (** 0 3 " ") ">" (opt blank))))
+      (goto-char (match-end 0))
+      (cl-incf depth))
+    depth))
+
+(defun md-parse-inline--table-header-p (quotes)
+  "Check for a pipe table delimiter after this row at depth QUOTES."
+  (save-excursion
+    (forward-line)
+    (and (= (md-parse-inline--quote-depth) quotes)
+         (rx-let ((cell (seq (* blank) (opt ":") (+ "-") (opt ":") (* blank))))
+           (looking-at-p (rx (* blank) (opt "|") cell
+                             (or "|" (seq (+ (seq "|" cell)) (opt "|")))
+                             (* blank) line-end))))))
+
+(defun md-parse-inline--cells ()
+  "Collect cell ranges in reverse order, ignoring escaped separators."
+  (let ((start (point)) (end (pos-eol)) cells)
+    (while (re-search-forward (rx (or (seq "\\" nonl) "|")) end t)
+      (when (eq (char-after (match-beginning 0)) ?|)
+        (when (< start (match-beginning 0))
+          (push (cons start (match-beginning 0)) cells))
+        (setq start (point))))
+    (when (< start end) (push (cons start end) cells))
+    cells))
+
 (defun md-parse-inline--blocks (references)
-  "Collect REFERENCES and return prose ranges, excluding code and HTML."
+  "Collect REFERENCES and return prose ranges, excluding code and HTML.
+Item columns are relative to the quote prefix.  Keep them across blank
+lines so indentation is measured from the enclosing item."
   (goto-char (point-min))
-  (let (start blocks terminator definition-end)
-    (cl-labels ((flush ()
-                  (when start
-                    (push (cons start (point)) blocks)
-                    (setq start nil))))
+  (let ((tab-width 4) (quotes 0) (line (point))
+        start blocks items fence html table)
+    (cl-labels
+        ((flush ()
+           (when start
+             (push (cons start line) blocks)
+             (setq start nil)))
+         (leave-container ()
+           (flush)
+           (setq fence nil html nil table nil)))
       (while (not (eobp))
-        (cond
-         ((looking-at (rx (* blank) (group (or (>= 3 "`") (>= 3 "~")))))
-          (flush)
-          (let ((fence (match-string-no-properties 1)))
-            (forward-line)
-            (unless (re-search-forward
-                     (concat "^[ \t]*" fence (substring fence -1) "*[ \t]*$")
-                     nil t)
-              (goto-char (point-max)))))
-         ((or (looking-at-p "[ \t]*$")
-              (and (null start) (looking-at-p "    \\|\t")))
-          (flush))
-         ((setq terminator (md-parse-inline--html-block start))
-          (flush)
-          (unless (re-search-forward terminator nil t)
-            (goto-char (point-max))))
-         ((setq definition-end (md-parse-inline--read-definition references start))
-          (flush)
-          (goto-char definition-end))
-         ((looking-at-p
-           (rx (* blank)
-               (or (seq (** 1 6 "#") blank) (any ">|")
-                   (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
-                        (* blank) line-end))))
-          (flush)
-          (push (cons (point) (pos-eol)) blocks))
-         (t
-          (when (looking-at-p (rx (* blank)
-                                  (or (any "*+-") (seq (+ digit) (any ".)")))
-                                  blank))
-            (flush))
-          (unless start (setq start (point)))))
+        (setq line (point))
+        (let ((depth (md-parse-inline--quote-depth (and (or fence html) quotes))))
+          (unless (= depth quotes)
+            (leave-container)
+            (setq quotes depth items nil)))
+        (let ((base (current-column)) indent item definition-end)
+          (skip-chars-forward " \t")
+          (setq indent (- (current-column) base))
+          (unless (eolp)
+            ;; A lazy continuation can be less indented than its item.
+            (when (or (not start)
+                      (looking-at-p (rx (or (any "*+-") (seq (** 1 9 digit) (any ".)")))
+                                        (or blank line-end))))
+              (while (and items (< indent (car items)))
+                (leave-container)
+                (pop items)))
+            (when (and (not fence) (not html)
+                       (< (- indent (or (car items) 0)) 4)
+                       (setq item (md-parse-inline--item-indent start)))
+              (flush)
+              (push (- item base) items)
+              (skip-chars-forward " \t")
+              (setq indent (- (current-column) base))))
+          (cl-decf indent (or (car items) 0))
+          (when (and table (not (save-excursion (search-forward "|" (pos-eol) t))))
+            (setq table nil))
+          (cond
+           (fence
+            (when (and (< indent 4) (looking-at-p fence))
+              (setq fence nil)))
+           (html
+            (when (or (and (eolp) (equal html "^[ \t]*$"))
+                      (re-search-forward html (pos-eol) t))
+              (setq html nil)))
+           ((or (eolp) (and (not start) (>= indent 4))) (flush))
+           ((and (< indent 4)
+                 (looking-at (rx (or (seq (group (>= 3 "`")) (* (not (any "`\n"))))
+                                     (seq (group (>= 3 "~")) (* nonl)))
+                                 line-end)))
+            (flush)
+            (let ((run (or (match-string 1) (match-string 2))))
+              (setq fence (concat run (substring run -1) "*[ \t]*$"))))
+           ((setq html (md-parse-inline--html-block start))
+            (flush)
+            (when (re-search-forward html (pos-eol) t) (setq html nil)))
+           ((and (not start)
+                 (setq definition-end
+                       (md-parse-inline--read-definition references (> quotes 0))))
+            (goto-char definition-end))
+           ((or table (and (save-excursion (search-forward "|" (pos-eol) t))
+                           (md-parse-inline--table-header-p quotes)))
+            (flush)
+            (setq table t blocks (nconc (md-parse-inline--cells) blocks)))
+           ((looking-at-p
+             (rx (or (seq (** 1 6 "#") blank)
+                     (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
+                          (* blank) line-end))))
+            (flush)
+            (push (cons (point) (pos-eol)) blocks))
+           ((not start) (setq start (point)))))
         (forward-line))
+      (setq line (point))
       (flush))
     (nreverse blocks)))
 

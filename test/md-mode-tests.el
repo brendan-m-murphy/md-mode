@@ -920,6 +920,22 @@
                     (region-beginning) (region-end))
                    "> One\n> Two\n"))))
 
+(ert-deftest md-mode-one-line-triple-backticks ()
+  "Keep inline backtick runs from swallowing the rest of a document."
+  (dolist (parser '(regexp elisp))
+    (let ((source "```code``` then *visible*\n\n# Next\n\n[after](url)\n"))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (setq-local md-mode-inline-parser parser)
+        (goto-char (point-max))
+        (should-not (md-mode--inside-fenced-block-p))
+        (md-mode-render)
+        (should (md-mode-tests--has-face-p "visible" 'md-render-italic))
+        (should (md-mode-tests--has-face-p "after" 'md-render-link))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
 (ert-deftest md-mode-styles-fenced-code-blocks ()
   (with-temp-buffer
     (insert "```elisp\n(message \"**not bold**\")\n| A | B |\n|---|---|\n```\n")

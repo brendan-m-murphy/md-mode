@@ -298,7 +298,7 @@ independent editing mode."
   "Regexp matching a possible Markdown table row.")
 
 (defconst md-mode--fence-regexp
-  "^[ \t]*\\(```\\).*$"
+  "^[ \t]*\\(`\\{3,\\}\\)[^`\n]*$"
   "Regexp matching a fenced code block delimiter.")
 
 (defconst md-mode--heading-regexp
@@ -1834,7 +1834,7 @@ Ignore _OLD-LENGTH, the length of the replaced text."
             'md-render-header-1
           'md-render-header-2))
      (2 'md-mode-markup))
-    ("^[ \t]*```.*$" (0 'md-render-source-block-language t))
+    (,md-mode--fence-regexp (0 'md-render-source-block-language t))
     ("^[ \t]*>[ \t]+\\(\\[!\\(?:NOTE\\|TIP\\|IMPORTANT\\|WARNING\\|CAUTION\\)\\]\\)"
      (1 'md-mode-callout prepend))
     ("^\\(######\\)[ \t]+\\(.+\\)$"
