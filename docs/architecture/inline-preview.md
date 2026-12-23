@@ -104,9 +104,10 @@ and table boundaries to find prose. It returns no block tree. The
 comparison measures links, italics, bold and strikethrough. It cannot
 establish full CommonMark or GFM compliance.
 
-The next inline work concerns image descriptions. For wider
-coverage, compare block structure separately against Pandoc JSON before
-replacing native block detection. A future block parser could supply
-source ranges to both the inline parser and the existing renderers.
+Use the [cmark-gfm block suite](../../test/block-conformance.md) to
+review changes to the prose ranges. It compares groups of words and
+checks formatting on generated documents. cmark-gfm runs only in the
+test suite. A future block parser could supply logical text and source
+ranges to both the inline parser and the existing renderers.
 Keeping this interface independent of TextUI would also make a later
 library extraction possible if a second consumer needs it.

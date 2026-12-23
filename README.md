@@ -26,8 +26,9 @@ The original regexp renderer remains the default.
 
 Read the [architecture guide and diagram](docs/architecture/inline-preview.md)
 for the module boundaries, a worked example and instructions for trying
-this checkout. The [conformance report](test/inline-conformance.md) describes
-what the comparison measures and where the two previews differ.
+this checkout. The [inline comparison](test/inline-conformance.md) covers
+Pandoc. The [block comparison](test/block-conformance.md) measures how
+the current scanner groups prose against cmark-gfm.
 
 ## Demo
 
@@ -510,6 +511,12 @@ For a broader comparison against Pandoc, run the optional
 [upstream inline tests](test/inline-conformance.md). The report separates
 missed formatting, unexpected formatting, link or nesting differences and
 source-position differences.
+
+A separate [block conformance suite](test/block-conformance.md) checks
+the scanner against cmark-gfm using upstream examples and reproducible
+random documents. Run `sh test/run-block-conformance.sh` with the pinned
+checkout. GitHub Actions runs this in a separate job. The reference
+parser is a test dependency only.
 
 The renderer is split by concern and built on TextUI:
 

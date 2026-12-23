@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Batch adapter for cmark-gfm. No Markdown parsing or rendering here.
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <cmark-gfm.h>
+#include <cmark-gfm-core-extensions.h>
+#include <cmark-gfm-extension_api.h>
+
+// Each document is a series of NUL-terminated triples followed by an
+// empty kind. Use raw block content to avoid unreliable inline columns.
+static void emit(cmark_node *node) {
+    const char *kind = cmark_node_get_type_string(node);
+    if (!strcmp(kind, "paragraph") || !strcmp(kind, "heading") ||
+        !strcmp(kind, "table_cell")) {
+        // Empty headings and padded cells can have allocated but unwritten
+        // content buffers. Only read Markdown for leaves with inline children.
+        const char *content = cmark_node_first_child(node)
+                                ? cmark_node_get_string_content(node) : "";
+        printf("%s%c%d%c%s%c", kind, 0, cmark_node_get_start_line(node), 0,
+               content, 0);
+    } else if (cmark_node_get_type(node) == CMARK_NODE_TEXT) {
+        const char *text = cmark_node_get_literal(node);
+        for (node = cmark_node_parent(node); node; node = cmark_node_parent(node)) {
+            kind = cmark_node_get_type_string(node);
+            if (!strcmp(kind, "link"))
+                printf("link%c%s%c%s%c", 0, cmark_node_get_url(node), 0, text, 0);
+            else if (!strcmp(kind, "emph") || !strcmp(kind, "strong") ||
+                     !strcmp(kind, "strikethrough"))
+                printf("%s%c%c%s%c", kind, 0, 0, text, 0);
+        }
+    }
+}
+
+int main(void) {
+    const char *extensions[] = {"table", "tasklist", "autolink", "strikethrough",
+                                "tagfilter", NULL};
+    cmark_gfm_core_extensions_ensure_registered();
+    char *input = NULL;
+    size_t size = 0;
+    ssize_t n;
+    while ((n = getdelim(&input, &size, 0, stdin)) > 0) {
+        if (input[n - 1] != 0)
+            return EXIT_FAILURE;
+        cmark_parser *parser = cmark_parser_new(CMARK_OPT_FOOTNOTES);
+        for (int i = 0; extensions[i]; ++i) {
+            cmark_syntax_extension *ext = cmark_find_syntax_extension(extensions[i]);
+            if (!ext || !cmark_parser_attach_syntax_extension(parser, ext))
+                return EXIT_FAILURE;
+        }
+        cmark_parser_feed(parser, input, n - 1);
+        cmark_node *root = cmark_parser_finish(parser);
+        cmark_iter *it = cmark_iter_new(root);
+        cmark_event_type event;
+        while ((event = cmark_iter_next(it)) != CMARK_EVENT_DONE)
+            if (event == CMARK_EVENT_ENTER)
+                emit(cmark_iter_get_node(it));
+        putchar(0);
+        cmark_iter_free(it);
+        cmark_node_free(root);
+        cmark_parser_free(parser);
+    }
+    free(input);
+    return ferror(stdin) || fflush(stdout) || ferror(stdout) ? EXIT_FAILURE : 0;
+}
