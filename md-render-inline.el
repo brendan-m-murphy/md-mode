@@ -101,7 +101,7 @@ Matches inside AVOID-RANGES are skipped.  Return non-nil on change."
        end))))
 
 (defun md-render--style-emphasis (avoid-ranges)
-  "Render emphasis until a full round changes nothing.
+  "Repeat emphasis rendering until the buffer is stable.
 Matches inside AVOID-RANGES are skipped.  Each round runs the italic,
 bold and strikethrough passes in turn, so nested delimiters peel off
 one layer per round."

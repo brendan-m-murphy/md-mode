@@ -1,10 +1,12 @@
 spec            1 .......................................B......................B.
-spec           65 ................................................................
-spec          129 ................................................................
-spec          193 ..........BB.....BB....B........B..BB...........................
-spec          257 .............B......B.--...........B..............
-extensions      1 ......BB..............BB...BBB
-regression      1 ...................BBB..B.
+spec           65 ................................................................ ------------------------.C-.C.C..C.....C...-C.C.C.-CC-----------
+spec          129 ................................................................ --C-------------------------------------------------.-----------
+spec          193 ..........BB.....BB....B........B..BB........................... -----.T..TT..---------C-------------------------D--------------D
+spec          257 .............B......B.--...........B.............. -----------------------------------------C--D--C--
+extensions      1 ......BB..............BB...BBB ..TT.TTTTT.....T----------.---
+regression      1 ...................BBB..B. ------------.-------------
+review          1 ..... XCCT.
+pandoc          1 .................... X....-.C---C..-.--..
 items           1 ...X.....B..X.X...B............X.B.X...B.....X...X..X.X.B.X.X...
 items          65 ..X...X..B.X.B...X.X.......X..B.............B.X.BB.....X.B.....X
 items         129 .B.B.XX...X.X.B.X.......B.BX.B.B.B.X.B.X........B.X.B...X.B.X.X.
@@ -21,14 +23,14 @@ quotes        257 FXXXXXX.XX.XX.XXFXXXX.XXXXXXXXXX.XXXX.XXXXX.XXXFXXX.XXX.X.XX.X
 quotes        321 XXXXXFX..X.XXX.XXX.XXXXXX.XXX.XXXXFXFXBXFXFXX.XX.XXXXX.XXXFX.XXX
 quotes        385 XXXBXBX.XXXXXX.XBX.XXXXXXXXBXXXXXFXBX.BXXF.XXXBXXBXXXXXXXXXXXXXX
 quotes        449 BXXX.XXBXXXBX.XXXX.XXX.XBXXB.XF.F..BFXBX.X..XXXXX.XXB..XXXXXBXXF
-fences          1 .X....B..X.....X....X......X....X.X.........B.X....X.BB.X.X.....
-fences         65 ......X......X..X.X.X......XX.X......X........X..............X.X
-fences        129 .XB......X.X...........X.X..X.B.X....X......B....X.X......X....X
-fences        193 ....X......X.XX...X....X.X......B....X....X....X.X.X.......X.X.X
-fences        257 ....X....X.............B.X....X......X..X.X.X.......B.X.X.......
-fences        321 ..X.............X.XX.B....B...X..X.X....X................X......
-fences        385 ....X....X.X..X....X........X....X.X......X....X...........X.X..
-fences        449 ..X......X.XX...X..B.X.X..X...X....X..B...B..X.X.X.........X.X..
+fences          1 .X....B..X.....X....X......X....X.X.........B.X....X.BB.X.X..... CC.CDCCDCCCC.C.C.CCCCD.D.CCCDDCDDCCCDDCCD.CCC.CDCCCC-CCDC.CC-CCC
+fences         65 ......X......X..X.X.X......XX.X......X........X..............X.X CCCCCCC.CCDDCCC.C.C.CCCC.DCCCCCCCCCDCCCCCCCCCCCCCC.CCCCCCCDC.-.C
+fences        129 .XB......X.X...........X.X..X.B.X....X......B....X.X......X....X CCCCDCDCCC.C.C.CCCCCDC.CCCCCCCC.CCCDCCCDCCCCC.CCCDCCC.C.C.CCC.CD
+fences        193 ....X......X.XX...X....X.X......B....X....X....X.X.X.......X.X.X C.CCCCC.CDCCCCC.CCCCCCCDCCCCCCCCCDCCCCCCCCDCCCCC.CCCD-CCDCCCCCCC
+fences        257 ....X....X.............B.X....X......X..X.X.X.......B.X.X....... CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCDCCCCCD.CCCCCCDD
+fences        321 ..X.............X.XX.B....B...X..X.X....X................X...... DCCCCCDCDCCCCCC.DDCCCCDC.DCCCCDD.DCCCCDCCDDCCCCC.C.CCCCDCD.C.CCC
+fences        385 ....X....X.X..X....X........X....X.X......X....X...........X.X.. DD.CDCCC.C.C.CCCCCDCD.CCC.CDC.CCCCCCCDCCCCC.C.CDCCC.C.C.CCCCCDC.
+fences        449 ..X......X.XX...X..B.X.X..X...X....X..B...B..X.X.X.........X.X.. CCC.C.CDCCCCCCCCCCCC.CCCCCCCCCCC.CCCCCCCDCC-CC.C.CDCCCCC.C.CCCCC
 html            1 .X..X.........................................X.................
 html           65 .....X..X..X.XX.X........X....XX...X.XXXXX.X.....X.XB..X.BBX.X.B
 html          129 X..XXX...XX..X..XX..X.XX...X.XXXX.....X.......................X.
@@ -37,14 +39,14 @@ html          257 .....X..X..X.XX.XX..X..XX...XXX...........X..B......X...X.XX.X
 html          321 X.XX.XX.....B.XBXXX.XXXXXXXX.B.B.B.XB....XXX....................
 html          385 ...............................X.....XB.X...................X..X
 html          449 ...........X....B..XX..B.XX.BX.XXB.X..X..X........B...B.....X...
-tables          1 XBXX.BXXXBXBB.XXB.X.BBXBBXXB.XBB.XXB.X.BXXB.XX.BXXBXXBBXXXBXXB.B
-tables         65 BB.XX..BBBXXBBXB..XX.BXB.BXBBXXBBXBBBXXBXBBBXXBBXB..XX.BXX.BXBBX
-tables        129 XBBBXBBXXBBBXB.XBBXBXBXXBXXB..XX.XXB.BXBXXXXBXBBBXBXXBBXXXBBXX..
-tables        193 XXBXX..XXBBXXBBBX.BXXXBXXXXXB..XX.XXXXXX.BXXBXXB.BB.BXXBXX.BXXBB
-tables        257 XBB.XXX.XXXBXB..XB.BXBXXXB.B.BXX.BXX.BXXBBXBBXXBBXXB.BXX.XXX.BB.
-tables        321 XXBXXB.XXXBBXB.BX.BXX.BXXX.XXB.BXXXXBBBB..XXXBXX.BXBXXX.BBXB.XXB
-tables        385 BBBBXXXBBBBBXXBXXB..XXXXX..XXBBXX.BXBXBXBXXBBBXX.XXB.XXXBXX..BX.
-tables        449 XXXX.B.XBXB.XX.BXXBBXBBBXXBBXB.BXBXXX..BXB.XXBXB.BXXXBXB.BXXBBXB
+tables          1 XBXX.BXXXBXBB.XXB.X.BBXBBXXB.XBB.XXB.X.BXXB.XX.BXXBXXBBXXXBXXB.B -T--TT---TT-TTT-TTT-TT-TT--TT--TT--TT-TT--TT--TTT-T-T-TT--TT-TTT
+tables         65 BB.XX..BBBXXBBXB..XX.BXB.BXBBXXBBXBBBXXBXBBBXXBBXB..XX.BXX.BXBBX -TTT-TT-TT--TT--TT--TT--TT-TTT-TTT-TTT-TTT-TT-TTT-TT--TT--TT-TT-
+tables        129 XBBBXBBXXBBBXB.XBBXBXBXXBXXB..XX.XXB.BXBXXXXBXBBBXBXXBBXXXBBXX.. -TT--TT--TTT-TT-TTT-TTT-TT--TT--T--TT--T----TT-TTTTTT-TT--TTT-TT
+tables        193 XXBXX..XXBBXXBBBX.BXXXBXXXXXB..XX.XXXXXX.BXXBXXB.BB.BXXBXX.BXXBB T-TT-TTT-TT--TT--TTT----T---TT--TT--TT-TT--TTT-TT--TT--T--TT--TT
+tables        257 XBB.XXX.XXXBXB..XB.BXBXXXB.B.BXX.BXX.BXXBBXBBXXBBXXB.BXX.XXX.BB. T-TTT--TTTTT-TT--TT--TT--TT-TT--TT--TT--TTT-TT-TTT-TTT--TT--T-TT
+tables        321 XXBXXB.XXXBBXB.BX.BXX.BXXX.XXB.BXXXXBBBB..XXXBXX.BXBXXX.BBXB.XXB --TT--TT--TT--TT-TT--TTT--TT-TTT-TT-TTT-TT---T--TT-TT--TT--TT--T
+tables        385 BBBBXXXBBBBBXXBXXB..XXXXX..XXBBXX.BXBXBXBXXBBBXX.XXB.XXXBXX..BX. TT-TT--TT-TTT-TTT-TT--TT-TT--TT--TTT--T-T-T-TT--TTT-TTT-TT-TTT-T
+tables        449 XXXX.B.XBXB.XX.BXXBBXBBBXXBBXB.BXBXXX..BXB.XXBXB.BXXXBXB.BXXBBXB T---T---TTTT--TT--TTT-TT--TT-TT--TTT-TT--TT--T--TT---TT-TTT-TTTT
 references      1 ......B.XX.X.B...B.XX......B..X.B.BXXXX.B.X.B.......XX.X.F...X..
 references     65 ........B.....X........XX..........B....X.......FX..B.....X.....
 references    129 X........B.X..............X.X.....X............B...X.B..........
