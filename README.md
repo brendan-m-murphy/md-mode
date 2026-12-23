@@ -294,7 +294,8 @@ Local media rendering:
 | Option | Default | Purpose |
 |--------|---------|---------|
 | `md-render-math-enabled` | `t` | Render supported LaTeX math when local tools are available |
-| `md-render-math-scale` | `1.0` | Scale generated math previews |
+| `md-render-math-scale` | `1.0` | Base scale for generated math previews |
+| `md-render-display-math-scale` | `1.35` | Extra scale multiplier for display equations |
 | `md-render-mermaid-enabled` | `t` | Render Mermaid fenced blocks |
 | `md-render-mermaid-command` | `"mmdc"` | Select the Mermaid CLI executable |
 | `md-render-mermaid-browser` | `nil` | Select a browser executable, or auto-detect one |

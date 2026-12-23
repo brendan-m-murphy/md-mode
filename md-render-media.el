@@ -39,6 +39,7 @@
 (require 'url)
 (require 'url-parse)
 (require 'url-util)
+(require 'md-render-table)
 
 ;;;; Options
 
@@ -95,6 +96,13 @@ Previews need `md-render-graphviz-command'."
 
 (defcustom md-render-math-scale 1.0
   "Scale factor of math previews."
+  :type 'float
+  :group 'md-render)
+
+(defcustom md-render-display-math-scale 1.35
+  "Additional scale multiplier for displayed equations.
+Multiply this value by `md-render-math-scale' for display math.
+Inline math uses `md-render-math-scale' alone."
   :type 'float
   :group 'md-render)
 
@@ -504,48 +512,40 @@ a single process."
 
 (defun md-render--media-apply (watcher file error-message)
   "Show FILE, or ERROR-MESSAGE, at the placeholder of WATCHER.
+Update stored table cells when layout has replaced the placeholder.
 Placeholders that no longer expect FILE are left alone."
-  (pcase-let ((`(,buffer ,marker ,label ,backend) watcher))
+  (cl-destructuring-bind (buffer marker label backend) watcher
     (when (and (buffer-live-p buffer) (marker-position marker))
       (with-current-buffer buffer
-        (let* ((pos (marker-position marker))
-               (align (and (eq backend 'math)
-                           (> pos (point-min))
-                           (get-text-property (1- pos)
-                                              'md-render-block-centered)
-                           (1- pos))))
-          (when (and (< pos (point-max))
-                     (equal (get-text-property pos 'md-render-media-file)
-                            file))
-            (let ((inhibit-read-only t))
-              (with-silent-modifications
-                (condition-case err
-                    (if error-message
-                        (md-render--show-media-error pos align label
-                                                     error-message)
-                      (let ((image (create-image
-                                    file nil nil
-                                    :ascent 'center
-                                    :max-width (md-render--image-max-width))))
-                        (put-text-property pos (1+ pos) 'display image)
-                        (when align
-                          (put-text-property
-                           align (1+ align) 'display
-                           `(space :align-to (- center (0.5 . ,image)))))))
-                  (error
-                   (md-render--show-media-error
-                    pos align label (error-message-string err))))))
-            (force-window-update buffer)))))))
+        (save-restriction
+          (widen)
+          (let* ((pos (marker-position marker))
+                 (table (get-text-property pos 'md-render-table-source)))
+            (when (or table (equal (get-text-property pos 'md-render-media-file) file))
+              (let ((display (md-render--media-display file label error-message))
+                    (inhibit-read-only t))
+                (with-silent-modifications
+                  (if table
+                      (md-render--table-apply-media pos file display)
+                    (put-text-property pos (1+ pos) 'display display)
+                    (when (and (eq backend 'math)
+                               (> pos (point-min))
+                               (get-text-property (1- pos) 'md-render-block-centered))
+                      (put-text-property
+                       (1- pos) pos 'display
+                       (when (consp display)
+                         (list 'space :align-to (list '- 'center (cons 0.5 display))))))))
+                (force-window-update buffer)))))))))
 
-(defun md-render--show-media-error (pos align label message)
-  "Show a failed LABEL preview at POS with MESSAGE as its help text.
-ALIGN, when non-nil, is the alignment character to reset."
-  (put-text-property pos (1+ pos) 'display
-                     (propertize (concat "⚠ " label)
-                                 'face 'error
-                                 'help-echo message))
-  (when align
-    (remove-text-properties align (1+ align) '(display nil))))
+(defun md-render--media-display (file label error-message)
+  "Return a display image of FILE, or a LABEL warning for ERROR-MESSAGE."
+  (condition-case err
+      (if error-message
+          (propertize (concat "⚠ " label) 'face 'error 'help-echo error-message)
+        (create-image file nil nil :ascent 'center
+                      :max-width (md-render--image-max-width)))
+    (error (propertize (concat "⚠ " label) 'face 'error
+                       'help-echo (error-message-string err)))))
 
 ;;;; Placeholders
 
@@ -556,13 +556,28 @@ SOURCE is the Markdown the placeholder stands for and RENDER-SOURCE
 the text handed to the renderer.  BLOCK-P selects a centered block
 rather than an inline image, and LABEL names the preview.  Return the
 end of the placeholder."
-  (let* ((file (md-render--media-cache-file backend render-source))
+  (let* ((math-block (and block-p (eq backend 'math)))
+         (md-render-math-scale (if math-block
+                                   (* md-render-math-scale md-render-display-math-scale)
+                                 md-render-math-scale))
+         (file (md-render--media-cache-file backend render-source))
          (carried (md-render--carry-properties start))
-         (math-block (and block-p (eq backend 'math)))
-         (text (cond (math-block "\n  \n\n")
+         (leading-break (and math-block
+                             (save-excursion
+                               (goto-char start)
+                               (skip-chars-backward " \t")
+                               (not (bolp)))))
+         (trailing-break (and math-block
+                              (or (eq (char-before end) ?\n)
+                                  (save-excursion
+                                    (goto-char end)
+                                    (skip-chars-forward " \t")
+                                    (not (eolp))))))
+         (text (cond (math-block (concat (when leading-break "\n") "  "
+                                         (when trailing-break "\n")))
                      (block-p "\n \n\n")
-                     (t " ")))
-         (image-pos (cond (math-block (+ start 2))
+                     (t "\uFFFC")))
+         (image-pos (cond (math-block (+ start (if leading-break 2 1)))
                           (block-p (1+ start))
                           (t start))))
     (goto-char start)
@@ -579,9 +594,11 @@ end of the placeholder."
                                           md-render-source
                                           md-render-media-file)))
       (put-text-property image-pos (1+ image-pos) 'md-render-media-file file)
+      ;; An inline placeholder must survive table whitespace trimming.
+      (unless block-p
+        (put-text-property image-pos (1+ image-pos) 'display " "))
       (when math-block
-        (put-text-property (1+ start) (+ start 2)
-                           'md-render-block-centered t))
+        (put-text-property (1- image-pos) image-pos 'md-render-block-centered t))
       (md-render--watch-media backend render-source file
                               (copy-marker image-pos) label)
       placeholder-end)))

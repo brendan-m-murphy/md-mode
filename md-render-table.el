@@ -1055,6 +1055,34 @@ buffer; other displays get a framed text grid."
 
 ;;;; In-buffer tables
 
+(defvar md-render--table-media-ready-hook nil
+  "Hook called with the start of a table whose media display changed.")
+
+(defun md-render--set-table-media-display (start end file display &optional string)
+  "Update FILE's DISPLAY between START and END in STRING or the buffer.
+Return non-nil when at least one placeholder changed."
+  (let (changed)
+    (while (< start end)
+      (let ((next (next-single-property-change start 'md-render-media-file string end)))
+        (when (and (equal (get-text-property start 'md-render-media-file string) file)
+                   (not (equal (get-text-property start 'display string) display)))
+          (put-text-property start next 'display display string)
+          (setq changed t))
+        (setq start next)))
+    changed))
+
+(defun md-render--table-apply-media (position file display)
+  "Update FILE's DISPLAY in the table at POSITION.
+Apply it to the stored table source so it survives later layout."
+  (let ((source (get-text-property position 'md-render-table-source)))
+    (when (md-render--set-table-media-display 0 (length source) file display source)
+      (let ((start (previous-single-property-change
+                    (1+ position) 'md-render-table-source nil (point-min)))
+            (end (next-single-property-change
+                  position 'md-render-table-source nil (point-max))))
+        (md-render--set-table-media-display start end file display)
+        (run-hook-with-args 'md-render--table-media-ready-hook start)))))
+
 (cl-defun md-render--style-tables (&key avoid-ranges defer)
   "Render the tables outside AVOID-RANGES in place.
 With DEFER, keep each table's styled source as its text so that a

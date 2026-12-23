@@ -2472,6 +2472,7 @@ one relayout when it ends instead of one per step."
 (defun md-mode--attach-table-widgets ()
   "Replace rendered table strings with width-aware table widgets."
   (md-mode--clear-table-widgets)
+  (add-hook 'md-render--table-media-ready-hook #'md-mode--refresh-table-media nil t)
   (let ((position (point-min))
         (width (md-mode--render-width)))
     (while (< position (point-max))
@@ -2508,23 +2509,29 @@ one relayout when it ends instead of one per step."
             (setq position end)))))
     (setq md-mode--table-widget-width width)))
 
-(defun md-mode--refresh-table-widget-layout (&optional force)
+(defun md-mode--refresh-table-widget-layout (&optional force table-start)
   "Relayout table widgets when all visible windows have one width.
-When FORCE is non-nil, relayout even when the character width is unchanged."
+When FORCE is non-nil, relayout even when the character width is unchanged.
+With TABLE-START, relayout only that table at its existing width."
   (when (and md-mode--rendered-p md-mode--table-widgets)
-    (let* ((windows (get-buffer-window-list (current-buffer) nil t))
-           (widths (delete-dups (mapcar #'md-render--window-columns windows))))
-      (when (and (= (length widths) 1)
-                 (or force
-                     (not (equal (car widths)
-                                 md-mode--table-widget-width))))
+    (let* ((widget (and table-start
+                        (cl-find table-start md-mode--table-widgets
+                                 :key (lambda (item)
+                                        (marker-position (widget-get item :from))))))
+           (widgets (if table-start (and widget (list widget)) md-mode--table-widgets))
+           (width (if table-start
+                      md-mode--table-widget-width
+                    (let* ((windows (get-buffer-window-list (current-buffer) nil t))
+                           (widths (delete-dups (mapcar #'md-render--window-columns windows))))
+                      (when (= (length widths) 1)
+                        (car widths))))))
+      (when (and widgets width (or force (not (equal width md-mode--table-widget-width))))
         (let ((modified (buffer-modified-p))
               (buffer-undo-list t)
-              (inhibit-read-only t)
-              (width (car widths)))
+              (inhibit-read-only t))
           (save-excursion
             (with-silent-modifications
-              (dolist (widget md-mode--table-widgets)
+              (dolist (widget widgets)
                 (let* ((from (marker-position (widget-get widget :from)))
                        (to (marker-position (widget-get widget :to)))
                        (source (widget-get widget :value))
@@ -2551,6 +2558,16 @@ When FORCE is non-nil, relayout even when the character width is unchanged."
                   (textui-attach-widget widget from to)))
               (setq md-mode--table-widget-width width)))
           (set-buffer-modified-p modified))))))
+
+(defun md-mode--refresh-table-media (start)
+  "Relayout the table at START after a preview image arrives."
+  (let* ((end (next-single-property-change start 'md-render-table-source nil (point-max)))
+         (offset (and (<= start (point)) (< (point) end) (- (point) start))))
+    (md-mode--refresh-table-widget-layout t start)
+    (when offset
+      (goto-char (min (+ start offset)
+                      (1- (next-single-property-change
+                           start 'md-render-table-source nil (point-max))))))))
 
 (defun md-mode--refresh-table-widget-layout-after-scale ()
   "Relayout rendered table widgets after a text-scale change."
