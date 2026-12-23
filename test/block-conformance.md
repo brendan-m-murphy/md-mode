@@ -1,4 +1,4 @@
-# Block boundaries against cmark-gfm
+# Scanner and renderer checks against cmark-gfm
 
 The Elisp scanner agreed with cmark-gfm on prose grouping in **336 of 360
 upstream examples** (93.3%). Deliberately awkward combinations of blocks
@@ -12,7 +12,60 @@ list is tight or loose, or whether containers have the right parents.
 The [Pandoc comparison](inline-conformance.md) measures a different set
 of inline behaviors.
 
-## Where to start
+## What reaches the preview
+
+The scanner grouped prose correctly in all four examples from
+[issue #3](https://github.com/brendan-m-murphy/md-mode/issues/3).
+The renderer missed a fence or table in every one. Start with fences.
+When a list marker precedes the opener, the renderer can mistake the
+closing fence for a new opener and swallow the next heading.
+
+The suite runs `md-render--source-blocks` and `md-render--find-tables`
+on unmodified source, excluding tables inside the detected fences.
+**Renderer** counts exact matches among documents where either side
+found a fence or table. This includes false positives. A document with
+neither contributes nothing to this column.
+
+| Corpus | Documents | Matching prose groups | Matching fence and table spans |
+|---|---:|---:|---:|
+| Upstream | 360 | 336 | 32/60 |
+| Generated | 4,096 | 2,571 | 60/806 |
+| Issue examples and a working control | 5 | 5 | 1/5 |
+| Pandoc 3.5 manual and 19 guides | 20 | 20 | 10/13 |
+
+The reference adapter records every block in tree order with its type,
+depth, start and end lines, and inclusive byte columns. Top-level depth
+is zero. The renderer returns flat ranges. We trim leading indentation
+and a terminal newline and compare the ordered spans for each type,
+including depth. A nested fence reported at the top level fails even
+when its coordinates match. Replay prints the reference tree for small
+examples. Comparing parents across the full tree will require a parser
+that returns them.
+
+**Preview checks** cover the four examples in issue order and a working
+fence, heading and table. They exercise `md-mode-render` with both
+`regexp` and `elisp`, check the current panel, heading and table behavior,
+and require `md-mode-show-source` to restore the exact text. Update the
+recorded behavior as each bug is fixed. The broader detector comparison
+doesn't check the final layout or edits made by other preview passes.
+
+### Real documents
+
+The [Pandoc sources](https://github.com/jgm/pandoc/tree/31e4fabbb29d302eb972d25ce4aa10dd26bfbadc)
+provide input. cmark-gfm supplies the expected interpretation throughout.
+Only three files have differing renderer spans.
+
+| Replay ID | File | Differences |
+|---|---|---|
+| `pandoc:1` | `MANUAL.txt` | 7 extra fences and 100 extra tables |
+| `pandoc:8` | `doc/filters.md` | 8 missed tilde fences |
+| `pandoc:12` | `doc/lua-filters.md` | 2 extra fences |
+
+The [span baseline](block-documents.txt) records every difference by
+file, direction, type, depth and coordinates. A new miss in one of these
+files fails the test even when a fix elsewhere cancels it out.
+
+## Scanner examples
 
 **Quotes and tables** account for 627 of the 1,156 generated documents
 with formatting differences (54.2%). Three examples show why it helps
@@ -29,10 +82,8 @@ to check boundaries and formatting separately.
   prefix to inline parsing, which loses the link to `/quote`.
 
 A future block parser will need to preserve both logical paragraph text
-and its mapping back to source positions. Start with lazy continuations,
-quote prefixes in wrapped links and table column counts. Reuse the same
-inputs to measure progress. Once both sides return trees, compare block
-types, nesting and source positions separately.
+and its mapping back to source positions. These examples cover lazy
+continuations, quote prefixes in wrapped links and table column counts.
 
 ## What the suite measures
 
@@ -109,12 +160,16 @@ on groups in 10,137 of 16,384 (61.9%) and on styles in 11,580 (70.7%).
 Use a POSIX shell, Git, CMake, a C/C++ toolchain and Emacs 29.1 or newer.
 The [runner](run-block-conformance.sh) builds a temporary helper against
 [cmark-gfm 0.29.0.gfm.14](https://github.com/github/cmark-gfm/releases/tag/0.29.0.gfm.14)
-and invokes `emacs -Q --batch`. No packages are installed. TextUI and
-Pandoc are unnecessary. From the md-mode checkout, clone the reference
-once or set `CMARK_GFM_DIR` to an existing checkout at that revision.
+and invokes `emacs -Q --batch`. The preview tests load TextUI. Only
+the Pandoc source files are needed. From the md-mode checkout, clone
+the dependencies below or set `CMARK_GFM_DIR`, `PANDOC_DIR` and
+`TEXTUI_DIR` to existing checkouts.
 
 ```sh
 git clone --depth 1 --branch 0.29.0.gfm.14 https://github.com/github/cmark-gfm.git ../cmark-gfm
+git clone --depth 1 --branch 3.5 https://github.com/jgm/pandoc.git ../pandoc
+git clone https://github.com/yibie/textui.git ../textui
+git -C ../textui checkout --detach f3bf19109a1e5304ffcadd61809e975b47350e7c
 sh test/run-block-conformance.sh
 ```
 
@@ -122,24 +177,38 @@ Replay a case, including its source, reference leaves, groups and styles,
 or try a different seed and sample size without changing the baseline.
 
 ```sh
+sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'review 1)"
+sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'pandoc 8)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'tables 7)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'spec 211)"
 sh test/run-block-conformance.sh --eval '(md-block-conformance-report 42 2048)'
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'quotes 5 42)"
 ```
 
-The [baseline](block-baseline.txt) stores one character per example.
-Each row starts with the family and the first example number. `.` means
-agreement, `B` a grouping difference, `F` a formatting difference, `X` both
-and `-` a disabled example. Only generated cases get the formatting check.
-CI detects changes of category, including improvements. A different
-failure in the same category can pass unnoticed.
+## Reviewing changes
 
-To review a changed baseline, print the proposed result to a new file.
-Replay changed IDs before updating the tracked baseline and this report.
+Each [baseline](block-baseline.txt) row starts with the family and
+first example number. Each character in a column represents one case.
+
+- The scanner column uses `B` for grouping differences, `F` for formatting
+  differences and `X` for both. Only generated cases get style checks.
+- The optional renderer column uses `C` for code fence differences,
+  `T` for table differences and `X` for both.
+- `.` means agreement. `-` marks a disabled scanner example or a case
+  with no fences or tables on either side. An omitted renderer column
+  is equivalent to all dashes.
+
+CI prints counts by family and every changed ID with the old and new
+pair of codes. For instance, `B- -> F-` fixes grouping and breaks styles.
+The document counts once in each direction. A change within the same
+failure category can still go unnoticed outside the real-file span check.
+
+Replay changed IDs and inspect both diffs before updating the baselines.
 
 ```sh
 candidate=$(mktemp)
 sh test/run-block-conformance.sh -f md-block-conformance-dump > "$candidate"
 diff -u test/block-baseline.txt "$candidate"
+sh test/run-block-conformance.sh -f md-block-conformance-document-diff > "$candidate"
+diff -u test/block-documents.txt "$candidate"
 ```

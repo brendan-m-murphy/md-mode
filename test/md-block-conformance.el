@@ -1,18 +1,19 @@
-;;; md-block-conformance.el --- Check prose boundaries -*- lexical-binding: t; -*-
+;;; md-block-conformance.el --- Check block boundaries -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
 ;; Developer tests only.  See block-conformance.md for the measured
-;; projection, baseline and replay commands.  No user configuration,
-;; TextUI, Pandoc or Markdown rendering is involved.
+;; projections, baselines and replay commands.  Use temporary buffers
+;; and pinned fixtures, without loading user configuration.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'ert)
 (require 'md-parse-inline)
+(require 'md-mode)
 (require 'subr-x)
 
 (defconst md-block-conformance--directory
@@ -20,7 +21,42 @@
 
 ;;;; Each case is (FAMILY NUMBER SOURCE).  Keep upstream example numbers.
 
+(defconst md-block-conformance--review
+  (list (concat "- ```sh\n  ls\n  ```\n\n## Next\n\nThen [read](u) this.\n\n"
+                "```sh\npwd\n```\n\n| a | b |\n|---|---|\n| c | d |\n")
+        "~~~sh\n# not a heading\n~~~\n"
+        "> ```\n> a\n> ```\n"
+        "a | b\n---|---\nc | d\n"
+        "```sh\npwd\n```\n\n## Next\n\n| a | b |\n|---|---|\n| c | d |\n")
+  "Issue #3 examples in order, followed by a working preview control.")
+
+(defconst md-block-conformance--documents
+  '("MANUAL.txt" "doc/custom-readers.md" "doc/custom-writers.md"
+    "doc/customizing-pandoc.md" "doc/epub.md" "doc/extras.md" "doc/faqs.md"
+    "doc/filters.md" "doc/getting-started.md" "doc/jats.md"
+    "doc/libraries.md" "doc/lua-filters.md" "doc/nix.md" "doc/org.md"
+    "doc/pandoc-lua.md" "doc/pandoc-server.md" "doc/press.md"
+    "doc/short-guide-to-pandocs-sources.md" "doc/typst-property-output.md"
+    "doc/using-the-pandoc-api.md")
+  "Pinned Pandoc files in replay order.  Append new files at the end.")
+
 (defun md-block-conformance--fixtures (family)
+  "Return the numbered inputs for FAMILY."
+  (pcase family
+    ('review
+     (cl-loop for source in md-block-conformance--review
+              for number from 1 collect (list family number source)))
+    ('pandoc
+     (cl-loop for file in md-block-conformance--documents
+              for number from 1
+              collect (list family number
+                            (with-temp-buffer
+                              (insert-file-contents
+                               (expand-file-name file (getenv "PANDOC_DIR")))
+                              (buffer-string)))))
+    (_ (md-block-conformance--examples family))))
+
+(defun md-block-conformance--examples (family)
   "Read the block examples from cmark-gfm test file FAMILY."
   (with-temp-buffer
     (let ((coding-system-for-read 'utf-8-unix))
@@ -125,7 +161,7 @@ Every @ marks a distinct probe, including those in protected text."
 (defun md-block-conformance--cases (seed count)
   "Return the fixtures and COUNT documents per family for SEED."
   (append (cl-mapcan #'md-block-conformance--fixtures
-                     md-block-conformance--upstream)
+                     (append md-block-conformance--upstream '(review pandoc)))
           (cl-loop for family in md-block-conformance--families
                    append (cl-loop for number from 1 to count
                                    collect (list family number
@@ -149,6 +185,31 @@ Every @ marks a distinct probe, including those in protected text."
   (cl-loop for token in (md-block-conformance--tokens text t)
            collect (concat token ":" kind url)))
 
+(defun md-block-conformance--span (kind start end)
+  "Convert flat renderer bounds START to END to a KIND at depth zero.
+Use one-based lines and inclusive UTF-8 byte columns like cmark-gfm.
+The renderer includes leading indentation and, for fences, a newline."
+  (save-excursion
+    (goto-char start)
+    (skip-chars-forward " \t" end)
+    (let ((line (line-number-at-pos))
+          (column (1+ (- (position-bytes (point)) (position-bytes (pos-bol))))))
+      (goto-char end)
+      (when (eq (char-before) ?\n) (backward-char))
+      (list kind 0 line column (line-number-at-pos)
+            (- (position-bytes (point)) (position-bytes (pos-bol)))))))
+
+(defun md-block-conformance--renderer ()
+  "Collect fences and tables with the preview's own block detectors."
+  (let* ((ranges (md-render--block-ranges (md-render--source-blocks)))
+         (tables (md-render--find-tables (md-render-sort-ranges ranges))))
+    (append (cl-loop for (start . end) in ranges
+                     collect (md-block-conformance--span "fence" start end))
+            (cl-loop for table in tables
+                     collect (md-block-conformance--span
+                              "table" (plist-get table :start)
+                              (plist-get table :end))))))
+
 (defun md-block-conformance--actual (source probes)
   "Project the current scanner's prose ranges and optional PROBES in SOURCE."
   (with-temp-buffer
@@ -166,9 +227,10 @@ Every @ marks a distinct probe, including those in protected text."
                        append (md-block-conformance--styles
                                (symbol-name kind) url
                                (buffer-substring left right))))))
-      (unless (equal source (buffer-string))
-        (error "Scanner changed the input"))
-      (list groups (sort styles #'string<)))))
+      (let ((blocks (md-block-conformance--renderer)))
+        (unless (equal source (buffer-string))
+          (error "Block detection changed the input"))
+        (list groups (sort styles #'string<) blocks)))))
 
 (defun md-block-conformance--field ()
   "Read one NUL-terminated field, failing on truncated output."
@@ -176,15 +238,24 @@ Every @ marks a distinct probe, including those in protected text."
     (search-forward "\0")
     (buffer-substring start (1- (point)))))
 
+;; Both results start with (GROUPS STYLES BLOCKS).  Only the reference
+;; appends raw prose leaves.  BLOCKS are preorder records with a type,
+;; depth, start line and column, and end line and column.  Renderer
+;; records are flat and limited to fences and tables.
 (defun md-block-conformance--expected (probes)
   "Read a document from the adapter and project text and optional PROBES."
-  (let (leaves styles)
+  (let (leaves styles blocks)
     (cl-loop for kind = (md-block-conformance--field)
              until (string-empty-p kind)
              for value = (md-block-conformance--field)
              for text = (md-block-conformance--field)
-             do (if (member kind '("paragraph" "heading" "table_cell"))
-                    (push (list (string-to-number value) kind text) leaves)
+             do (if (equal kind "block")
+                    (pcase-let* ((`(,name . ,coords) (split-string value))
+                                 (span (cons name (mapcar #'string-to-number
+                                                          coords))))
+                      (push span blocks)
+                      (when (member name '("paragraph" "heading" "table_cell"))
+                        (push (list (nth 2 span) name text) leaves)))
                   (when probes
                     (let ((name (pcase kind
                                   ("emph" "em") ("strikethrough" "strike")
@@ -199,7 +270,7 @@ Every @ marks a distinct probe, including those in protected text."
                    for tokens = (md-block-conformance--tokens text probes)
                    when tokens collect tokens)
           (sort styles #'string<)
-          leaves)))
+          (nreverse blocks) leaves)))
 
 (defun md-block-conformance--compare (cases function)
   "Compare CASES and pass each case and both results to FUNCTION."
@@ -232,44 +303,73 @@ Every @ marks a distinct probe, including those in protected text."
           (styles ?B)
           (t ?X))))
 
+(defun md-block-conformance--spans (result kind)
+  "Return the block spans of KIND in RESULT in source order."
+  (cl-stable-sort (cl-loop for span in (nth 2 result)
+                           when (equal kind (car span)) collect span)
+                  #'< :key #'caddr))
+
+(defun md-block-conformance--view-result (expected actual)
+  "Compare EXPECTED with ACTUAL fence and table spans, including nesting."
+  (let* ((fences (md-block-conformance--spans expected "fence"))
+         (tables (md-block-conformance--spans expected "table"))
+         (code-ok (equal fences (md-block-conformance--spans actual "fence")))
+         (tables-ok (equal tables (md-block-conformance--spans actual "table"))))
+    (cond ((not (or fences tables (nth 2 actual))) ?-)
+          ((and code-ok tables-ok) ?.)
+          (code-ok ?T)
+          (tables-ok ?C)
+          (t ?X))))
+
 (defun md-block-conformance--scores (seed count)
-  "Return per-family result strings for COUNT samples each with SEED.
-A dash preserves the position of disabled upstream examples."
+  "Return scanner and renderer scores for COUNT samples each with SEED."
   (let ((previous 0) scores)
     (md-block-conformance--compare
      (md-block-conformance--cases seed count)
      (lambda (case expected actual)
        (pcase-let ((`(,family ,number ,_) case))
          (unless (eq family (caar scores))
-           (push (list family) scores)
+           (push (list family nil nil) scores)
            (setq previous 0))
-         (dotimes (_ (- number previous 1)) (push ?- (cdar scores)))
-         (setq previous number)
-         (push (md-block-conformance--result expected actual) (cdar scores)))))
-    (cl-loop for (family . values) in (nreverse scores)
-             collect (cons family (concat (nreverse values))))))
+         (let ((entry (car scores)))
+           (dotimes (_ (- number previous 1))
+             (push ?- (cadr entry))
+             (push ?- (caddr entry)))
+           (setq previous number)
+           (push (md-block-conformance--result expected actual) (cadr entry))
+           (push (md-block-conformance--view-result expected actual)
+                 (caddr entry))))))
+    (cl-loop for (family scanner view) in (nreverse scores)
+             collect (list family (concat (nreverse scanner))
+                           (concat (nreverse view))))))
 
-(defun md-block-conformance--row (name scores generated)
-  "Print one row of SCORES under NAME, including styles when GENERATED."
+(defun md-block-conformance--row (name scores view generated)
+  "Print SCORES and VIEW results under NAME, with styles when GENERATED."
   (let* ((count (- (length scores) (cl-count ?- scores)))
          (both (cl-count ?. scores))
          (groups (+ both (cl-count ?F scores)))
-         (styles (+ both (cl-count ?B scores))))
-    (princ (format "%-16s %6d %8d %8s %8s\n" name count groups
-                   (if generated styles "-") (if generated both "-")))))
+         (styles (+ both (cl-count ?B scores)))
+         (checked (- (length view) (cl-count ?- view))))
+    (princ (format "%-16s %6d %8d %8s %8s %12s\n" name count groups
+                   (if generated styles "-") (if generated both "-")
+                   (if (zerop checked) "-"
+                     (format "%d/%d" (cl-count ?. view) checked))))))
 
 (defun md-block-conformance--summary (scores)
   "Print the per-family and separate aggregate results for SCORES."
-  (princ "Family            Cases   Groups   Styles     Both\n")
+  (princ "Family            Cases   Groups   Styles     Both     Renderer\n")
   (dolist (families (list md-block-conformance--upstream
-                          md-block-conformance--families))
-    (let ((generated (eq families md-block-conformance--families)) rows)
+                          md-block-conformance--families '(review pandoc)))
+    (let ((generated (eq families md-block-conformance--families)) rows views)
       (dolist (family families)
-        (let ((values (alist-get family scores)))
-          (md-block-conformance--row family values generated)
-          (push values rows)))
-      (md-block-conformance--row (if generated "Generated" "Upstream")
-                                 (apply #'concat rows) generated))))
+        (pcase-let ((`(,scanner ,view) (alist-get family scores)))
+          (md-block-conformance--row family scanner view generated)
+          (push scanner rows)
+          (push view views)))
+      (when (or generated (eq families md-block-conformance--upstream))
+        (md-block-conformance--row (if generated "Generated" "Upstream")
+                                   (apply #'concat rows) (apply #'concat views)
+                                   generated)))))
 
 (defun md-block-conformance-report (&optional seed count)
   "Print comparison totals for SEED and COUNT documents per family.
@@ -289,27 +389,41 @@ Return the per-case scores without updating the checked-in baseline."
     (md-block-conformance--compare
      (list case)
      (lambda (_ expected actual)
-       (princ (format "%s:%d [%c]\n%s\n" family number
+       (princ (format "%s:%d [scanner %c, renderer %c]\n%s\n" family number
                       (md-block-conformance--result expected actual)
-                      (nth 2 case)))
-       (let ((print-escape-newlines t))
-         (princ (format "cmark-gfm leaves (line, kind, text): %S\n"
+                      (md-block-conformance--view-result expected actual)
+                      (if (eq family 'pandoc)
+                          (nth (1- number) md-block-conformance--documents)
+                        (nth 2 case))))
+       (if (eq family 'pandoc)
+           (dolist (kind '("fence" "table"))
+             (princ (format "cmark-gfm %s: %S\nmd-mode %s: %S\n"
+                            kind (md-block-conformance--spans expected kind)
+                            kind (md-block-conformance--spans actual kind))))
+         (princ (format "cmark-gfm blocks (kind depth L C L C): %S\n"
                         (nth 2 expected)))
-         (princ (format "cmark-gfm groups: %S\nmd-mode groups:   %S\n"
-                        (car expected) (car actual)))
-         (when (memq family md-block-conformance--families)
-           (princ (format "cmark-gfm styles: %S\nmd-mode styles:   %S\n"
-                          (cadr expected) (cadr actual)))))))))
+         (princ (format "md-mode fences and tables: %S\n" (nth 2 actual)))
+         (let ((print-escape-newlines t))
+           (princ (format "cmark-gfm leaves (line, kind, text): %S\n"
+                          (nth 3 expected)))
+           (princ (format "cmark-gfm groups: %S\nmd-mode groups:   %S\n"
+                          (car expected) (car actual)))
+           (when (memq family md-block-conformance--families)
+             (princ (format "cmark-gfm styles: %S\nmd-mode styles:   %S\n"
+                            (cadr expected) (cadr actual))))))))))
 
 (defun md-block-conformance--baseline (scores)
   "Serialize SCORES into rows of at most 64 examples."
   (with-temp-buffer
-    (pcase-dolist (`(,family . ,values) scores)
-      (cl-loop for offset from 0 below (length values) by 64
-               do (insert (format "%-12s %4d %s\n" family (1+ offset)
-                                  (substring values offset
-                                             (min (length values)
-                                                  (+ offset 64)))))))
+    (pcase-dolist (`(,family ,scanner ,view) scores)
+      (cl-loop for offset from 0 below (length scanner) by 64
+               for end = (min (length scanner) (+ offset 64))
+               for rendered = (substring view offset end)
+               do (insert (format "%-12s %4d %s" family (1+ offset)
+                                  (substring scanner offset end)))
+               unless (string-match-p "\\`-+\\'" rendered)
+               do (insert " " rendered)
+               do (insert "\n")))
     (buffer-string)))
 
 (defun md-block-conformance-dump ()
@@ -331,7 +445,7 @@ Return the per-case scores without updating the checked-in baseline."
      (lambda (_ expected actual)
        (let ((result (pop results)))
          (should (equal result (cl-subseq expected 0 2)))
-         (should (equal result actual)))))
+         (should (equal result (cl-subseq actual 0 2))))))
     (should-not results)))
 
 (ert-deftest md-block-conformance-empty-leaves ()
@@ -339,7 +453,7 @@ Return the per-case scores without updating the checked-in baseline."
   (md-block-conformance--compare
    '((spec 1 "#\n\n| a | b |\n|---|---|\n| c |\n"))
    (lambda (_ expected actual)
-     (should (equal (mapcar #'caddr (nth 2 expected)) '("" "a" "b" "c" "")))
+     (should (equal (mapcar #'caddr (nth 3 expected)) '("" "a" "b" "c" "")))
      (should (equal (car expected) '(("a") ("b") ("c"))))
      (should (equal (car expected) (car actual))))))
 
@@ -354,8 +468,161 @@ Return the per-case scores without updating the checked-in baseline."
     (should (eq ?X (md-block-conformance--result
                     expected '((("z2")) nil))))))
 
+(defun md-block-conformance--outcomes (text)
+  "Index baseline TEXT by family and example, preserving disabled IDs."
+  (let ((cases (make-hash-table :test #'equal)))
+    (dolist (line (split-string text "\n" t))
+      (pcase-let* ((`(,family ,number ,scanner . ,rest) (split-string line))
+                   (view (or (car rest) (make-string (length scanner) ?-))))
+        (unless (and (string-match-p "\\`[.BFX-]+\\'" scanner)
+                     (string-match-p "\\`[.CTX-]+\\'" view)
+                     (= (length scanner) (length view)))
+          (error "Malformed baseline row %s" line))
+        (dotimes (i (length scanner))
+          (let ((key (cons family (+ (string-to-number number) i))))
+            (puthash key (string (aref scanner i) (aref view i)) cases)))))
+    cases))
+
+(defun md-block-conformance--failures (status)
+  "List what failed in two-character STATUS."
+  (when status
+    (append (pcase (aref status 0)
+              (?B '(groups)) (?F '(styles)) (?X '(groups styles)))
+            (pcase (aref status 1)
+              (?C '(fences)) (?T '(tables)) (?X '(fences tables))))))
+
+(defun md-block-conformance--changes (before after)
+  "Compare BEFORE and AFTER, including partial fixes.
+Count each document once per direction, even if several checks changed."
+  (let* ((old (md-block-conformance--outcomes before))
+         (new (md-block-conformance--outcomes after))
+         (keys (delete-dups (append (hash-table-keys old)
+                                    (hash-table-keys new))))
+         totals lines)
+    (dolist (key keys)
+      (let ((from (gethash key old)) (to (gethash key new)))
+        (unless (equal from to)
+          (let* ((family (car key))
+                 (a (md-block-conformance--failures from))
+                 (b (md-block-conformance--failures to))
+                 (fixed (and to (/= (aref to 0) ?-)
+                             (cl-set-difference a b)))
+                 (broken (cl-set-difference b a)))
+            (unless (assoc family totals)
+              (push (list family 0 0) totals))
+            (when fixed (cl-incf (cadr (assoc family totals))))
+            (when broken (cl-incf (caddr (assoc family totals))))
+            (push (format "%s:%d %s -> %s%s%s\n" family (cdr key)
+                          (or from "absent") (or to "absent")
+                          (if fixed (format " fixed %s" fixed) "")
+                          (if broken (format " broken %s" broken) ""))
+                  lines)))))
+    (with-temp-buffer
+      (pcase-dolist (`(,family ,fixed ,broken) (nreverse totals))
+        (insert (format "%s  %d fixed  %d broken\n" family fixed broken)))
+      (dolist (line (nreverse lines)) (insert line))
+      (buffer-string))))
+
+(ert-deftest md-block-conformance-changes ()
+  "Report mixed changes, new failures and later rows even at equal totals."
+  (let ((report (md-block-conformance--changes
+                 "spec 1 .B -C\nitems 65 XB.\n"
+                 "spec 1 B. --\nitems 65 .FX\n")))
+    (dolist (message '("spec  1 fixed  1 broken" "items  2 fixed  2 broken"
+                       "spec:1 .- -> B- broken (groups)"
+                       "spec:2 BC -> .- fixed (groups fences)"
+                       "items:65 X- -> .- fixed (groups styles)"
+                       "items:66 B- -> F- fixed (groups) broken (styles)"
+                       "items:67 .- -> X- broken (groups styles)"))
+      (should (string-search message report)))))
+
+(ert-deftest md-block-conformance-structure ()
+  "Distinguish nested fences, indentation, byte columns and table cells."
+  (md-block-conformance--compare
+   (list (list 'review 1 (concat "> - ~~~\n>   x\n>   ~~~\n\n    code\n\n"
+                                 "| é | b |\n|---|---|\n| é | d |\n")))
+   (lambda (_ expected actual)
+     (should (equal (cl-subseq (nth 2 expected) 0 5)
+                    '(("block_quote" 0 1 1 3 7)
+                      ("list" 1 1 3 3 7)
+                      ("item" 2 1 3 3 7)
+                      ("fence" 3 1 5 3 7)
+                      ("code_block" 0 5 5 6 0))))
+     (should (equal (nth 2 actual) '(("table" 0 7 1 9 10))))
+     (should (eq ?C (md-block-conformance--view-result expected actual)))))
+  (let ((flat '(nil nil (("fence" 0 1 1 3 3)))))
+    (dolist (span '(("fence" 1 1 1 3 3) ("fence" 0 1 1 3 4)))
+      (should (eq ?C (md-block-conformance--view-result
+                      (list nil nil (list span)) flat))))))
+
+(ert-deftest md-block-conformance-preview ()
+  "Exercise both previews and restore exact source on the review examples."
+  (dolist (parser '(regexp elisp))
+    (cl-loop for source in md-block-conformance--review
+             for number from 1
+             do (ert-info ((format "%s review:%d" parser number))
+                  (with-temp-buffer
+                    (insert source)
+                    (md-mode)
+                    (setq-local md-mode-inline-parser parser)
+                    (let ((md-render-render-functions nil))
+                      (md-mode-render))
+                    ;; Record the four current misses and a working control.
+                    (let ((panel (text-property-not-all
+                                  1 (point-max) 'md-render-source-block-body nil))
+                          (table (text-property-not-all
+                                  1 (point-max) 'md-render-table-source nil)))
+                      (should (eq (and panel t) (or (= number 1) (= number 5))))
+                      (should (eq (and table t) (= number 5)))
+                      (goto-char (point-min))
+                      (pcase number
+                        (1 (should (search-forward "## Next" nil t)))
+                        (2 (should-not (search-forward "# not a heading" nil t)))
+                        (5 (should-not (search-forward "## Next" nil t)))))
+                    (md-mode-show-source)
+                    (should (equal (buffer-string) source)))))))
+
+(defun md-block-conformance-document-diff ()
+  "Print each missing or extra renderer span in the pinned real documents."
+  (md-block-conformance--compare
+   (md-block-conformance--fixtures 'pandoc)
+   (lambda (case expected actual)
+     (dolist (kind '("fence" "table"))
+       (let ((reference (md-block-conformance--spans expected kind))
+             (detected (md-block-conformance--spans actual kind)))
+         (dolist (direction '(missing extra))
+           (pcase-dolist (`(,_ ,depth ,line ,column ,end ,last)
+                          (if (eq direction 'missing)
+                              (cl-set-difference reference detected
+                                                 :test #'equal)
+                            (cl-set-difference detected reference
+                                               :test #'equal)))
+             (princ (format "%s %s %s %d %d:%d-%d:%d\n"
+                            (nth (1- (cadr case))
+                                 md-block-conformance--documents) direction
+                            kind depth line column end last)))))))))
+
+(ert-deftest md-block-conformance-documents ()
+  "Catch new span differences even in documents with known misses."
+  (let* ((baseline (with-temp-buffer
+                     (insert-file-contents
+                      (expand-file-name "block-documents.txt"
+                                        md-block-conformance--directory))
+                     (split-string (buffer-string) "\n" t)))
+         (actual (split-string
+                  (with-output-to-string (md-block-conformance-document-diff))
+                  "\n" t))
+         (fixed (cl-set-difference baseline actual :test #'equal))
+         (broken (cl-set-difference actual baseline :test #'equal)))
+    (when (or fixed broken)
+      (princ (format "Pandoc spans  %d fixed  %d broken\n"
+                     (length fixed) (length broken)))
+      (dolist (item fixed) (princ (concat "Fixed " item "\n")))
+      (dolist (item broken) (princ (concat "Broken " item "\n")))
+      (ert-fail "Pandoc renderer spans changed"))))
+
 (ert-deftest md-block-conformance-corpus ()
-  "Identify changed cases, including improvements, against the baseline."
+  "Report every changed case before failing the baseline check."
   (let* ((scores (md-block-conformance-report))
          (baseline (with-temp-buffer
                      (insert-file-contents
@@ -363,18 +630,9 @@ Return the per-case scores without updating the checked-in baseline."
                                         md-block-conformance--directory))
                      (buffer-string)))
          (result (md-block-conformance--baseline scores)))
-    (when-let* ((pos (cl-mismatch result baseline)))
-      (with-temp-buffer
-        (insert result)
-        (goto-char (1+ pos))
-        (beginning-of-line)
-        (if (looking-at "\\([a-z]+\\) +\\([0-9]+\\) ")
-            (ert-fail
-             (format "First change at %s:%d.  Run md-block-conformance-show."
-                     (match-string 1)
-                     (+ (string-to-number (match-string 2))
-                        (- (1+ pos) (match-end 0)))))
-          (ert-fail "Block baseline length changed"))))))
+    (unless (equal result baseline)
+      (princ (md-block-conformance--changes baseline result))
+      (ert-fail "Block baseline changed.  Use md-block-conformance-show."))))
 
 (provide 'md-block-conformance)
 ;;; md-block-conformance.el ends here

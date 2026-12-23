@@ -105,9 +105,12 @@ comparison measures links, italics, bold and strikethrough. It cannot
 establish full CommonMark or GFM compliance.
 
 Use the [cmark-gfm block suite](../../test/block-conformance.md) to
-review changes to the prose ranges. It compares groups of words and
-checks formatting on generated documents. cmark-gfm runs only in the
-test suite. A future block parser could supply logical text and source
-ranges to both the inline parser and the existing renderers.
+review prose ranges, formatting on generated documents and the
+renderer’s fence and table spans. The suite also checks that switching
+back from either preview restores the original source on the issue
+examples. cmark-gfm runs only in the test suite.
+
+A future block parser could supply logical text and source ranges to
+both the inline parser and the existing renderers.
 Keeping this interface independent of TextUI would also make a later
 library extraction possible if a second consumer needs it.

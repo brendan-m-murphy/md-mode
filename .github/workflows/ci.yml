@@ -109,6 +109,26 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out TextUI 0.9.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: yibie/textui
+          ref: f3bf19109a1e5304ffcadd61809e975b47350e7c
+          path: .ci/textui
+          persist-credentials: false
+
+      - name: Check out Pandoc 3.5 fixtures
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jgm/pandoc
+          ref: 31e4fabbb29d302eb972d25ce4aa10dd26bfbadc
+          path: .ci/pandoc
+          persist-credentials: false
+          sparse-checkout: |
+            MANUAL.txt
+            doc/*.md
+          sparse-checkout-cone-mode: false
+
       - name: Check out cmark-gfm 0.29.0.gfm.14
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,16 +141,20 @@ jobs:
         with:
           version: '30.2'
 
-      - name: Compare prose boundaries and formatting
+      - name: Compare scanner and renderer blocks
         shell: bash
         env:
+          PANDOC_DIR: ${{ github.workspace }}/.ci/pandoc
+          TEXTUI_DIR: ${{ github.workspace }}/.ci/textui
           CMARK_GFM_DIR: ${{ github.workspace }}/.ci/cmark-gfm
         run: |
-          sh test/run-block-conformance.sh | tee "$RUNNER_TEMP/blocks.txt"
+          status=0
+          sh test/run-block-conformance.sh | tee "$RUNNER_TEMP/blocks.txt" || status=$?
           {
             echo '### Block conformance with cmark-gfm'
-            echo 'Each column counts documents that matched the reference.'
+            echo 'Renderer counts exact matches where either side found a fence or table.'
             echo '```text'
             cat "$RUNNER_TEMP/blocks.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

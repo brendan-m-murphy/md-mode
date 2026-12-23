@@ -4,6 +4,16 @@
 set -eu
 cd "$(dirname "$0")/.."
 export CMARK_GFM_DIR="${CMARK_GFM_DIR:-$PWD/../cmark-gfm}"
+export PANDOC_DIR="${PANDOC_DIR:-$PWD/../pandoc}"
+textui="${TEXTUI_DIR:-$PWD/../textui}"
+if [ "$(git -C "$PANDOC_DIR" rev-parse HEAD)" != 31e4fabbb29d302eb972d25ce4aa10dd26bfbadc ]; then
+    echo "Expected Pandoc 3.5 fixtures in $PANDOC_DIR" >&2
+    exit 1
+fi
+if [ ! -f "$textui/textui.el" ]; then
+    echo "Set TEXTUI_DIR to the TextUI source directory" >&2
+    exit 1
+fi
 revision=7fe8904ee31fa24b772ae565c4908b1394850de6
 if [ "$(git -C "$CMARK_GFM_DIR" rev-parse HEAD)" != "$revision" ]; then
     echo "Expected cmark-gfm 0.29.0.gfm.14 at $revision in $CMARK_GFM_DIR" >&2
@@ -23,4 +33,4 @@ export MD_BLOCK_REFERENCE="$build/block-reference"
 if [ "$#" = 0 ]; then
     set -- -f ert-run-tests-batch-and-exit
 fi
-emacs -Q --batch -L . -l test/md-block-conformance.el "$@"
+emacs -Q --batch -L . -L "$textui" -l test/md-block-conformance.el "$@"

@@ -9,18 +9,37 @@
 #include <cmark-gfm-extension_api.h>
 
 // Each document is a series of NUL-terminated triples followed by an
-// empty kind. Use raw block content to avoid unreliable inline columns.
+// empty kind. Block records carry kind, depth (top level is zero),
+// inclusive source coordinates and raw Markdown for prose leaves.
 static void emit(cmark_node *node) {
     const char *kind = cmark_node_get_type_string(node);
-    if (!strcmp(kind, "paragraph") || !strcmp(kind, "heading") ||
-        !strcmp(kind, "table_cell")) {
+    cmark_node_type type = cmark_node_get_type(node);
+    if ((type & CMARK_NODE_TYPE_MASK) == CMARK_NODE_TYPE_BLOCK) {
+        if (type == CMARK_NODE_DOCUMENT)
+            return;
+        int depth = 0;
+        for (cmark_node *p = cmark_node_parent(node); cmark_node_parent(p);
+             p = cmark_node_parent(p))
+            ++depth;
+        if (type == CMARK_NODE_FOOTNOTE_DEFINITION)
+            kind = "footnote_definition";
+        if (type == CMARK_NODE_CODE_BLOCK) {
+            int length, offset;
+            char character;
+            if (cmark_node_get_fenced(node, &length, &offset, &character))
+                kind = "fence";
+        }
         // Empty headings and padded cells can have allocated but unwritten
         // content buffers. Only read Markdown for leaves with inline children.
-        const char *content = cmark_node_first_child(node)
-                                ? cmark_node_get_string_content(node) : "";
-        printf("%s%c%d%c%s%c", kind, 0, cmark_node_get_start_line(node), 0,
-               content, 0);
-    } else if (cmark_node_get_type(node) == CMARK_NODE_TEXT) {
+        const char *content = "";
+        if ((type == CMARK_NODE_PARAGRAPH || type == CMARK_NODE_HEADING ||
+             !strcmp(kind, "table_cell")) && cmark_node_first_child(node))
+            content = cmark_node_get_string_content(node);
+        printf("block%c%s %d %d %d %d %d%c%s%c", 0, kind, depth,
+               cmark_node_get_start_line(node), cmark_node_get_start_column(node),
+               cmark_node_get_end_line(node), cmark_node_get_end_column(node),
+               0, content, 0);
+    } else if (type == CMARK_NODE_TEXT) {
         const char *text = cmark_node_get_literal(node);
         for (node = cmark_node_parent(node); node; node = cmark_node_parent(node)) {
             kind = cmark_node_get_type_string(node);
