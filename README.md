@@ -478,7 +478,13 @@ are not included.
 
 ## Development
 
-Run the complete test suite:
+[GitHub Actions](.github/workflows/ci.yml) runs ERT and byte-compiles the
+package with warnings treated as errors on Emacs 29.1 and 30.2. It runs on
+pull requests and pushes to `codex/md-mode-integration` or `main`. The Emacs
+30.2 job also compares the Elisp parser with Pandoc 3.5 using pinned fixtures
+and includes the results in the run summary.
+
+Run the regression tests locally:
 
 ```sh
 emacs -Q --batch -L . -L /path/to/textui \
