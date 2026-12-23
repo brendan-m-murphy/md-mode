@@ -2,8 +2,9 @@
 
 The goal is to preview Markdown in Emacs with accurate links and emphasis
 while preserving the editable source. Pandoc is an optional reference.
-For strikethrough, use the [GitHub Flavored Markdown rules](https://github.github.com/gfm/#strikethrough-extension-)
-and compare edge cases with GitHub’s cmark-gfm implementation.
+For strikethrough and bare links, compare edge cases with cmark-gfm
+and use GitHub’s Markdown API to settle differences. This fork also
+links bare FTP URLs, which GitHub leaves plain.
 
 The parser lives in this fork of [md-mode](https://github.com/yibie/md-mode).
 It is an Elisp library within the existing package. There is one major mode, one
@@ -72,6 +73,13 @@ The renderer styles the word **go** and attaches the target
 `docs` to the visible characters. Neither the parser nor the inline
 styler deletes the delimiters. Other native passes can replace markup
 and store its original text for reconstruction.
+
+The scanner recognizes bare URLs while reading the paragraph. It skips
+them inside open square brackets. For email, it records each candidate
+`@` and discards candidates inside a completed link label. Once emphasis
+has been resolved, it checks each address within the surrounding text.
+This keeps the underscores in `_user@x.org_` outside the link while
+allowing an underscore in `first_last@x.org`.
 
 ## Reviewing changes
 

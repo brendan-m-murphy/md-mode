@@ -1,8 +1,8 @@
 # Inline compatibility with Pandoc 3.5
 
-Of 254 examples where Pandoc found links or emphasis, **251 matched** in
-both structure and preview properties (98.8%). The Elisp parser also left
-545 of 549 negative examples alone (99.3%). These numbers describe this
+Of 254 examples where Pandoc found links or emphasis, **249 matched** in
+both structure and preview properties (98.0%). The Elisp parser also left
+544 of 549 negative examples alone (99.1%). These numbers describe this
 test corpus. They do not estimate how often an entire document will render
 correctly.
 
@@ -36,19 +36,19 @@ agreed. **Missed** and **Extra** mean only Pandoc or only Elisp found nodes.
 | CommonMark emphasis and strong emphasis | 89 | 43 | 0 | 0 | 0 | 0 |
 | CommonMark links | 69 | 20 | 0 | 1 | 0 | 0 |
 | CommonMark link reference definitions | 17 | 10 | 0 | 0 | 0 | 0 |
-| CommonMark autolinks | 15 | 4 | 0 | 0 | 0 | 0 |
+| CommonMark autolinks | 15 | 3 | 0 | 1 | 0 | 0 |
 | CommonMark HTML blocks | 8 | 36 | 0 | 0 | 0 | 0 |
 | CommonMark entities | 3 | 14 | 0 | 0 | 0 | 0 |
 | CommonMark images | 1 | 20 | 0 | 1 | 0 | 0 |
 | Other CommonMark sections | 12 | 289 | 0 | 0 | 0 | 0 |
 | commonmark-hs regressions | 13 | 26 | 0 | 0 | 0 | 1 |
-| Extended autolinks | 15 | 0 | 0 | 0 | 0 | 0 |
+| Extended autolinks | 13 | 0 | 0 | 0 | 2 | 0 |
 | Strikethrough | 4 | 1 | 1 | 2 | 0 | 0 |
 | Pipe tables | 0 | 14 | 0 | 0 | 0 | 1 |
 | Footnotes | 3 | 3 | 0 | 0 | 0 | 0 |
 | Math and task lists | 0 | 40 | 0 | 0 | 0 | 0 |
 | Pandoc GFM command inputs | 2 | 25 | 0 | 0 | 0 | 0 |
-| **Total** | **251** | **545** | **1** | **4** | **0** | **2** |
+| **Total** | **249** | **544** | **1** | **5** | **2** | **2** |
 
 ## Effect of HTML handling
 
@@ -90,21 +90,35 @@ all 2,125 semicolon-terminated [HTML names](https://html.spec.whatwg.org/entitie
 against Pandoc in one document. These checks do not affect the 803-example
 score.
 
-## Effect of autolink handling
+## Bare autolinks
 
-Exact matches rose from 789 to 796 of 803 (98.3% to 99.1%). All 19
-CommonMark autolink examples and all 15 extension examples now agree
-with Pandoc 3.5. The fixes covered CommonMark examples 602 and 606 and
-extension examples 2, 6, 8, 10 and 13. Six gained the expected links or
-destinations. One stopped linking part of an escaped email address.
+GitHub’s Markdown API in `gfm` mode is the reference for bare links.
+**Bare FTP is an intentional exception.** GitHub leaves `ftp://foo.bar.baz`
+plain. The Elisp preview links it under the same rules as HTTP and HTTPS.
 
-Pandoc 3.5 accepts a bare URL after punctuation such as a colon or hyphen
-and can include an unmatched closing square bracket in the path. The
-newer commonmark-hs fixtures expect different results in these cases.
-The comparison uses Pandoc 3.5 on the fixture inputs. Outside the corpus,
-md-mode preserves explicit destinations such as `[www.example.org](notes.md)`
-even when Pandoc 3.5 takes the whole string after the opening bracket
-as a bare URL.
+A separate ERT test compares the link targets in all 15
+[upstream autolink examples](https://github.com/jgm/commonmark-hs/blob/53c6a80ba8d00ab11d9f7bd7326952ae69f6e652/commonmark-extensions/test/autolinks.md)
+with recorded GitHub results, decoding HTML and URL escapes. All 15 pass
+with the FTP link included in example 10. CI needs no API access.
+
+The earlier autolink work raised agreement with Pandoc 3.5 from 789 to
+796 of 803. Following GitHub moves it to **793 of 803** (98.8%). The
+three new differences are intentional.
+
+| Input | GitHub and Elisp | Pandoc 3.5 |
+|---|---|---|
+| CommonMark 606, `<foo\+@bar.example.com>` | Link the email inside the angles to `mailto:foo+@bar.example.com` | Plain text |
+| Autolinks 2, `a-www.foo.com` | Plain text | Link `www.foo.com` |
+| Autolinks 6, `[www.example.com/a]` | Plain text | Include the closing bracket in the bare URL |
+
+A development check compared link text and destinations on 6,000 generated
+paragraphs (4,790 distinct inputs, Python 3.12 random seed 1). It varied
+schemes, host labels, email endings, paths, punctuation, emphasis and
+bracket contexts. After decoding escapes for comparison, agreement with
+cmarkgfm 2025.10.22 rose from 3,160 to 5,979 cases. The remaining 21
+involved compound prefixes such as `a-mailto:` or `a-xmpp:`. GitHub and
+the Elisp preview leave these plain. In a separate check of 208 distinct
+inputs against the API, only three bare FTP examples differed.
 
 ## Strikethrough
 
@@ -120,7 +134,8 @@ and compares their formatting trees against results recorded with
 **All eight match GitHub’s parser.** Running these tests requires neither
 the Python package nor Pandoc.
 
-Agreement with Pandoc 3.5 stayed at 796 of 803. Example 8 (`~~a~ ~b~~`)
+At the strikethrough step, agreement with Pandoc 3.5 stayed at 796 of 803.
+Example 8 (`~~a~ ~b~~`)
 now stays literal in both parsers. Example 2 now differs. All three
 remaining differences in this section reflect GitHub’s behavior.
 
@@ -183,8 +198,9 @@ emacs -Q --batch -L . -L /path/to/textui \
   -f ert-run-tests-batch-and-exit
 ```
 
-To check the strikethrough extension alone without Pandoc, replace the last
-line with `--eval '(ert-run-tests-batch-and-exit "conformance-strikethrough")'`.
+To run one extension check without Pandoc, replace the last line with
+`--eval '(ert-run-tests-batch-and-exit "conformance-autolinks")'` or
+`--eval '(ert-run-tests-batch-and-exit "conformance-strikethrough")'`.
 
 For an exploratory report on other revisions, replace the last line with
 `-f md-inline-conformance-report`. Each difference includes its input,

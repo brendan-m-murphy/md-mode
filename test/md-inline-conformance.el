@@ -190,8 +190,9 @@ Return (RESULT EXPECTED ACTUAL FIRST-DIFFERENCE)."
     (cons totals (nreverse differences))))
 
 (defconst md-inline-conformance--differences
-  '("spec:520" "spec:575" "regression:36" "strikethrough:2"
-    "strikethrough:6" "strikethrough:7" "pipe_tables:3")
+  '("spec:520" "spec:575" "spec:606" "regression:36" "strikethrough:2"
+    "strikethrough:6" "strikethrough:7" "autolinks:2" "autolinks:6"
+    "pipe_tables:3")
   "Known differences for the pinned upstream revisions and Pandoc 3.5.")
 
 (ert-deftest md-inline-conformance-strikethrough ()
@@ -211,6 +212,47 @@ These expected trees were recorded with cmarkgfm 2025.10.22."
                     (insert source)
                     (should (equal (md-inline-conformance--spans (md-parse-inline))
                                    tree)))))))
+
+(ert-deftest md-inline-conformance-autolinks ()
+  "Check the 15 extension inputs against GitHub's Markdown API.
+Use decoded URLs and include the fork's bare FTP exception in case 10."
+  (let* ((root (or (getenv "COMMONMARK_HS_DIR")
+                   (expand-file-name "commonmark-hs" md-inline-conformance--root)))
+         (file (expand-file-name "commonmark-extensions/test/autolinks.md" root))
+         (cases (md-inline-conformance--spec file "autolinks"))
+         (expected
+          '(("http://www.commonmark.org")
+            ("http://www.foo.com" "http://example.com")
+            ("http://www.commonmark.org/help")
+            ("http://www.commonmark.org" "http://www.commonmark.org/a.b"
+             "http://www.commonmark.org/~jm/foo/bar.pdf")
+            ("http://www.google.com/search?q=Markup+(business)"
+             "http://www.google.com/search?q=Markup+(business)")
+            ("http://www.example.com/a[b]c" "http://www.example.com/a]b"
+             "http://www.example.com/a(b]c")
+            ("https://baidu.com")
+            ("http://www.google.com/search?q=commonmark&hl=en"
+             "http://www.google.com/search?q=commonmark")
+            ("http://www.commonmark.org/he")
+            ("http://commonmark.org"
+             "https://encrypted.google.com/search?q=Markup+(business)"
+             "ftp://foo.bar.baz")
+            ("mailto:foo@bar.baz")
+            ("mailto:hello+xyz@mail.example")
+            ("mailto:a.b-c_d@a.b" "mailto:a.b-c_d@a.b")
+            ("http://www.google.com/")
+            ("https://en.wikipedia.org/wiki/St._Petersburg_paradox"
+             "https://en.wikipedia.org/wiki/Liaison_(French)"
+             "https://en.wikipedia.org/wiki/Frederick_III,_German_Emperor"))))
+    (should (= (length cases) (length expected)))
+    (cl-loop for (id _ source) in cases
+             for urls in expected
+             do (ert-info (id)
+                  (with-temp-buffer
+                    (insert source)
+                    (should (equal (mapcar (lambda (span) (nth 5 span))
+                                           (md-parse-inline))
+                                   urls)))))))
 
 (ert-deftest md-inline-conformance-named-references ()
   "Compare every bundled HTML name to Pandoc in a single document."
@@ -247,7 +289,7 @@ These expected trees were recorded with cmarkgfm 2025.10.22."
   "Detect changes in the known differences, including improvements."
   (pcase-let ((`(,totals . ,differences) (md-inline-conformance-report)))
     (should (equal differences md-inline-conformance--differences))
-    (should (equal totals [251 545 1 4 0 2]))))
+    (should (equal totals [249 544 1 5 2 2]))))
 
 (provide 'md-inline-conformance)
 ;;; md-inline-conformance.el ends here

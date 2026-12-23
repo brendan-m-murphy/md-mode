@@ -336,19 +336,24 @@ A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
       (list 'link start (1+ start) (1- (point)) (point)
             (if (string-search ":" url) url (concat "mailto:" url))))))
 
-(defun md-parse-inline--domain-end (start)
-  "Return the end of a dotted domain at START for a bare URL or email.
-Each label must end in a letter or digit.  A trailing period stays outside."
+(defun md-parse-inline--url-host-p (www)
+  "Check the host after a scheme or WWW prefix without consuming it.
+Schemes allow single-label hosts.  Exclude underscores in the final
+two labels, ignoring terminal punctuation and the rest of the URL."
   (save-excursion
-    (goto-char start)
-    (cl-loop with end
-             while (and (> (skip-chars-forward "[:alnum:]_-") 0)
-                        (not (memq (char-before) '(?- ?_))))
-             count t into labels
-             do (setq end (point))
-             while (eq (char-after) ?.)
-             do (forward-char)
-             finally return (and (> labels 1) end))))
+    (let ((start (point)))
+      (when (and (or www (not (md-parse-inline--class (char-after))))
+                 (> (skip-chars-forward "[:alnum:]._-") 0))
+        ;; At the end of the line a final period or underscore
+        ;; belongs to the surrounding markup.
+        (when (and (eolp) (memq (char-before) '(?. ?_)))
+          (backward-char))
+        (let ((end (point)))
+          (skip-chars-backward "[:alnum:]_-" start)
+          (when (> (point) start)
+            (backward-char)
+            (skip-chars-backward "[:alnum:]_-" start))
+          (and (> end start) (not (search-forward "_" end t))))))))
 
 (defun md-parse-inline--url-path ()
   "Advance past a bare URL path, excluding surrounding punctuation."
@@ -358,35 +363,94 @@ Each label must end in a letter or digit.  A trailing period stays outside."
         (skip-chars-forward "^ \t\n\r<()&")
         (pcase (char-after)
           (?\( (cl-incf depth))
-          (?\) (when (zerop depth) (throw 'end nil))
-               (cl-decf depth))
+          (?\) (cl-decf depth))
           (?& ;; A terminal entity-like suffix need not be a known HTML name.
            (when (looking-at-p (rx "&" (+ alnum) ";" (* (any "!\"')*,.:;?_~"))
                                    (or (any " \t\n\r") buffer-end)))
              (throw 'end nil)))
           (_ (throw 'end nil)))
         (forward-char)))
-    (skip-chars-backward ".,:;!?*_~\"'" start)))
+    ;; Only unmatched closing parentheses at the end are punctuation.
+    (while (progn
+             (skip-chars-backward ".,:;!?*_~\"'" start)
+             (and (< depth 0) (eq (char-before) ?\))))
+      (backward-char)
+      (cl-incf depth))))
 
-(defun md-parse-inline--bare-autolink (start floor)
-  "Read a bare link at START, with point after its prefix or @.
-Do not scan back past FLOOR into escaped text or a previous link."
-  (let* ((email (eq (char-after start) ?@))
-         (www (eq (char-after start) ?w))
-         (begin (if email
-                    (save-excursion
-                      (goto-char start)
-                      (skip-chars-backward "[:alnum:]._+-" floor)
-                      (point))
-                  start)))
-    (when-let* (((if email (< begin start)
-                   (md-parse-inline--class (char-before start))))
-                (end (md-parse-inline--domain-end (if www start (point)))))
-      (goto-char end)
-      (unless email (md-parse-inline--url-path))
-      (list 'link begin begin (point) (point)
-            (concat (cond (email "mailto:") (www "http://"))
-                    (buffer-substring-no-properties begin (point)))))))
+(defun md-parse-inline--bare-url (start)
+  "Read a URL at START with point after the scheme or the WWW prefix."
+  (let ((www (memq (char-after start) '(?w ?W)))
+        (before (char-before start)))
+    (when (and (if www
+                   (and (equal (buffer-substring-no-properties start (point))
+                               "www.")
+                        (memq before '(nil ?\s ?\t ?\n ?\r ?\f ?\( ?* ?_ ?~)))
+                 (not (and before (or (<= ?a before ?z) (<= ?A before ?Z)))))
+               (md-parse-inline--url-host-p www))
+      (md-parse-inline--url-path)
+      (list 'link start start (point) (point)
+            (concat (when www "http://")
+                    (buffer-substring-no-properties start (point)))))))
+
+(defun md-parse-inline--email-end (at xmpp)
+  "Return the end of an ASCII address from point with an @ at AT.
+For XMPP addresses also accept a resource after a slash."
+  ;; With successive @ signs GitHub counts the dot in the previous
+  ;; domain too, so x@b.org@x links b.org@x.
+  (let ((dotted (and (looking-back (rx (any "a-zA-Z0-9._+-") "@")
+                                   (max (point-min) (- (point) 2)))
+                     (search-forward "." at t))))
+    (goto-char (1+ at))
+    (skip-chars-forward "a-zA-Z0-9_-")
+    (while (looking-at-p (rx "." (any "a-zA-Z0-9")))
+      (setq dotted t)
+      (forward-char)
+      (skip-chars-forward "a-zA-Z0-9_-"))
+    (when (and xmpp (eq (char-after) ?/))
+      (skip-chars-forward "a-zA-Z0-9/._-"))
+    (and dotted (not (eq (char-after) ?@))
+         (or (<= ?a (char-before) ?z) (<= ?A (char-before) ?Z))
+         (point))))
+
+(defun md-parse-inline--email (at)
+  "Return the bare email link around AT in the narrowed text, if any."
+  (goto-char at)
+  (when (eq (char-before) ?\\) (backward-char))
+  (let ((case-fold-search nil) (local-end (point)) prefix)
+    ;; Markdown escapes contribute punctuation to the local part.
+    (skip-chars-backward "a-zA-Z0-9._+-")
+    (while (and (eq (char-before) ?\\) (memq (char-after) '(?. ?_ ?+ ?-)))
+      (backward-char)
+      (skip-chars-backward "a-zA-Z0-9._+-"))
+    (when (< (point) local-end)
+      (when (looking-back (rx (or buffer-start (not (any "a-zA-Z0-9")))
+                              (group (or "mailto:" "xmpp:")))
+                          (max (point-min) (- (point) 8)))
+        (setq prefix (match-string-no-properties 1))
+        (goto-char (match-beginning 1)))
+      ;; GitHub leaves apparent compound schemes like a-mailto: plain.
+      (when-let* (((not (and prefix (memq (char-before) '(?. ?_ ?+ ?-)))))
+                  (begin (point))
+                  (end (md-parse-inline--email-end at (equal prefix "xmpp:")))
+                  (address (buffer-substring-no-properties begin end)))
+        (list 'link begin begin end end
+              (concat (unless prefix "mailto:")
+                      (string-replace "\\" "" address)))))))
+
+(defun md-parse-inline--emails (addresses spans)
+  "Resolve ADDRESSES after emphasis so delimiter underscores stay outside.
+ADDRESSES contains @ positions in reverse order.  Use SPANS to bound
+each search to the surrounding text and preserve nested span order."
+  (let ((edges (sort (cl-loop for (_ _ left right) in spans
+                              append (list left right)) #'<))
+        (left (point-min)))
+    (dolist (at (nreverse addresses))
+      (while (and edges (<= (car edges) at)) (setq left (pop edges)))
+      (save-restriction
+        (narrow-to-region left (or (car edges) (point-max)))
+        (when-let* ((link (md-parse-inline--email at)))
+          (push link spans))))
+    (sort spans (lambda (a b) (< (nth 4 a) (nth 4 b))))))
 
 (defun md-parse-inline--skip-math (start)
   "Skip a dollar math span at START, leaving prices in prose."
@@ -403,31 +467,17 @@ Do not scan back past FLOOR into escaped text or a previous link."
                                   (point)))))))
         (goto-char end)))))
 
-(defun md-parse-inline--explicit-label-p (open references)
-  "Check for a link from OPEN, allowing nested brackets and REFERENCES.
-Bound this lookahead to the reference label limit."
-  (save-excursion
-    (goto-char (1+ open))
-    (let ((limit (min (point-max) (+ open 1001))) (depth 1))
-      (while (and (> depth 0) (re-search-forward (rx (any "[]\\")) limit t))
-        (pcase (char-before)
-          (?\\ (when (< (point) limit) (forward-char)))
-          (?\[ (cl-incf depth))
-          (?\] (cl-decf depth))))
-      (and (zerop depth) (md-parse-inline--link open references)))))
-
 (defun md-parse-inline--paragraph (references)
   "Parse one narrowed paragraph with REFERENCES and return inline spans."
   (goto-char (point-min))
-  (let ((email-floor (point-min)) brackets runs spans last-link)
-    ;; Bare prefixes are lowercase.  Angle schemes and HTML can use either case.
-    (while (let ((case-fold-search nil))
-             (re-search-forward md-parse-inline--token nil t))
+  (let (addresses brackets runs spans last-link)
+    (while (re-search-forward md-parse-inline--token nil t)
       (let ((start (match-beginning 0)))
         (pcase (char-after start)
           (?\\ (when (looking-at-p (rx (any "!-/" ":-@" "[-`" "{-~")))
-                 (forward-char))
-               (setq email-floor (point)))
+                 (when (eq (char-after) ?@) (push (point) addresses))
+                 (forward-char)))
+          (?@ (push start addresses))
           (?`
            (skip-chars-forward "`")
            (let ((width (- (point) start)) (resume (point)))
@@ -445,6 +495,9 @@ Bound this lookahead to the reference label limit."
              (pcase-let ((`(,open ,bottom ,image) (pop brackets)))
                (when-let* (((or image (null last-link) (> open last-link)))
                            (target (md-parse-inline--link open references)))
+                 ;; An explicit label takes precedence over bare email.
+                 (while (and addresses (> (car addresses) open))
+                   (pop addresses))
                  (let (label)
                    (while (not (eq runs bottom)) (push (pop runs) label))
                    (unless image
@@ -459,18 +512,12 @@ Bound this lookahead to the reference label limit."
                   (setq last-link start)
                   (push link spans))))
           (_
-           ;; An explicit destination takes precedence over a URL-like label.
-           (unless (and brackets
-                        (md-parse-inline--explicit-label-p
-                         (caar brackets) references))
-             (when-let* ((link (md-parse-inline--bare-autolink start email-floor)))
-               ;; Underscores in the local part belong to the address.
-               (while (and runs (>= (md-parse-inline--run-start (car runs))
-                                    (cadr link)))
-                 (pop runs))
-               (setq last-link start email-floor (point))
+           (unless brackets
+             (when-let* ((link (md-parse-inline--bare-url start)))
                (push link spans)))))))
-    (nreverse (nconc (md-parse-inline--emphasis (nreverse runs)) spans))))
+    (setq spans (nreverse (nconc (md-parse-inline--emphasis (nreverse runs))
+                                 spans)))
+    (if addresses (md-parse-inline--emails addresses spans) spans)))
 
 ;;;; Paragraph boundaries and reference definitions
 

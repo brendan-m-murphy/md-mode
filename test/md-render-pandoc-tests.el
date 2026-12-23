@@ -113,8 +113,8 @@
                  "[`code` in a label\n](guide.md)\n\n"
                  "See <https://example.org> and https://example.org/a(b).\n\n"
                  "text <a@example.com> and a@example.com\n\n"
-                 "see:ftp://a.b/a(x). [www.x.y/a] and www.x.y/b&hl;!\n\n"
-                 "<https://a.b/c d> <foo\\+@a.b> a_b@a.b_ x@a.b@c.d\n\n"
+                 "see:ftp://a.b/a(x). (www.x.y/a) and www.x.y/b&hl;!\n\n"
+                 "<https://a.b/c d> <foo+@a.b> a_b@a.b_ x@a.b\n\n"
                  "[outer [inner](a)](b) and **[hi](url)**\n\n"
                  "[ref]: notes.md\n")))
     (with-temp-buffer
@@ -312,15 +312,38 @@
   (pcase-dolist
       (`(,prefix ,text ,suffix ,url)
        '(("see:" "http://one.test" "!" "http://one.test")
-         ("a-" "www.two.test" "." "http://www.two.test")
-         ("[" "www.three.test/a]" "" "http://www.three.test/a]")
+         ("a(" "www.two.test" ")." "http://www.two.test")
+         (" " "www.three.test/a]" "" "http://www.three.test/a]")
          ("(" "ftp://four.test/a(b)" ")." "ftp://four.test/a(b)")
          ("<" "https://five.test/foo" " bar>" "https://five.test/foo")
-         ("\"" "www.six.test/a[b]c" "\"" "http://www.six.test/a[b]c")
+         ("~" "www.six.test/a[b]c" "~" "http://www.six.test/a[b]c")
          ("" "www.x.test/a?q=x" "&hl;!" "http://www.x.test/a?q=x")
          ("" "www.x.test/?a=1&amp;b=2" "." "http://www.x.test/?a=1&amp;b=2")
          ("" "a.b-c_d@a.b" "." "mailto:a.b-c_d@a.b")
-         ("foo\\+" "bar@a_b.c" "" "mailto:bar@a_b.c")))
+         ("<" "a@x-.y" ">" "mailto:a@x-.y")
+         ("" "a\\_@a.b" "" "mailto:a_@a.b")
+         ("" "ftp://a..b" "" "ftp://a..b")
+         ("" "www.bad-" "" "http://www.bad-")
+         ("" "www.bad" "_" "http://www.bad")
+         ("é" "c@d.org" "é" "mailto:c@d.org")
+         ("" "a\\@b.c" "" "mailto:a@b.c")
+         ("" "http://a.b/a)b" "." "http://a.b/a)b")
+         ("x@" "b.org@x" "" "mailto:b.org@x")
+         ("x@" "a.b@c.d" "" "mailto:a.b@c.d")
+         ("" "mailto:b@x.org" "" "mailto:b@x.org")
+         ("" "xmpp:b@x.org" "" "xmpp:b@x.org")
+         ("foo:" "xmpp:b@x.org/chat" "?" "xmpp:b@x.org/chat")
+         ("_" "b@x.org" "_" "mailto:b@x.org")
+         ("xmailto:" "b@x.org" "" "mailto:b@x.org")
+         ("[" "a@b.org" "]" "mailto:a@b.org")
+         ("" "foo\\+bar@a_b.c" "" "mailto:foo+bar@a_b.c")
+         ("<" "foo\\+@bar.example.com" ">" "mailto:foo+@bar.example.com")
+         ("8" "HTTP://x.org" "" "HTTP://x.org")
+         ("α" "hTtPs://x" "" "hTtPs://x")
+         ("" "http://localhost:3000/a" "" "http://localhost:3000/a")
+         ("_" "www.x.org" "_" "http://www.x.org")
+         ("*" "www.x.org" "*" "http://www.x.org")
+         ("α" "FTP://localhost" "" "FTP://localhost")))
     (let ((source (concat prefix text suffix "\n")))
       (ert-info (source)
         (with-temp-buffer
@@ -338,16 +361,33 @@
           (should (equal source (buffer-string))))))))
 
 (ert-deftest md-render-elisp-test-autolink-boundaries ()
-  "Reject broken domains, escaped local parts and embedded prefixes."
-  (dolist (text '("<foo\\+@bar.example.com>" "a\\_@a.b" "a.b-c_d@a.b-"
-                  "a.b-c_d@a.b_" "a@b..c" "a@b" "xwww.a.b" "αhttps://a.b"
-                  "<a@-x>" "<a@x-.y>" "a@b.c-foo_"
-                  "http://localhost" "ftp://a..b" "www.bad-" "www.bad_"
-                  "HTTP://a.b" "WWW.a.b" "xftp://a.b" "foo@mail+xyz.example"))
+  "Reject invalid email endings, host underscores and embedded prefixes."
+  (dolist (text '("react@18.2.0" "b@x.1" "b@x.org1" "é@d.org" "c@d.é"
+                  "a.b-c_d@a.b-" "a.b-c_d@a.b_" "a@b..c" "a@b" "xwww.a.b"
+                  "<a@-x>" "a@b.c-foo_" "foo@mail+xyz.example"
+                  "http://x_y.org" "https://a.b_c.org" "http://a.org_x"
+                  "ftp://x_y.org" "www.x_y.org" "www.x.org_z"
+                  "a-mailto:a@x.org" "a-xmpp:b@x.org" "\\@a.b" "a\\\\@b.c"
+                  "xHTTP://a.b" "xftp://a.b" "http://" "http://-x" "www."
+                  "WWW.a.b" "a-www.foo.com" "see:www.x.org" "\"www.x.org\""
+                  "αwww.x.org" "8www.x.org" "[www.x.org/a]" "[http://x"
+                  "[before http://x.org after]" "[before www.x.org after]"
+                  "[unclosed [a] https://x.org" "![ftp://x.org]"))
     (ert-info (text)
       (with-temp-buffer
         (insert text)
         (should-not (md-parse-inline))))))
+
+(ert-deftest md-render-elisp-test-autolink-hosts ()
+  "Allow short hosts and underscores before the last two labels."
+  (with-temp-buffer
+    (insert "http://localhost http://x https://127.0.0.1:8080/path "
+            "http://x_y.a.org/p_q www.x_y.org.uk ftp://a_b.x.org "
+            "9ftp://x [label]https://example.org")
+    (should (equal (mapcar (lambda (span) (nth 5 span)) (md-parse-inline))
+                   '("http://localhost" "http://x" "https://127.0.0.1:8080/path"
+                     "http://x_y.a.org/p_q" "http://www.x_y.org.uk"
+                     "ftp://a_b.x.org" "ftp://x" "https://example.org")))))
 
 (ert-deftest md-render-elisp-test-autolink-precedence ()
   "Keep explicit URLs and angle links distinct from bare autolinks."
@@ -479,12 +519,13 @@
     (should (equal (mapcar #'car (md-parse-inline)) '(em strong)))))
 
 (ert-deftest md-render-elisp-test-nested-label-autolinks ()
-  "Prefer an explicit destination even with nested brackets in the label."
+  "Suppress URLs in open brackets and prefer explicit email labels."
   (with-temp-buffer
     (insert "[[a] http://x.com b](y) [[a] www.x.com][r] "
-            "[x@y.org [b]](z) [[a] http://x.com b]\n\n[r]: /ref\n")
+            "[x@y.org [b]](z) [a [b@x.org] c](w) [[a] http://x.com b]\n\n"
+            "[r]: /ref\n")
     (should (equal (mapcar (lambda (s) (nth 5 s)) (md-parse-inline))
-                   '("y" "/ref" "z" "http://x.com")))))
+                   '("y" "/ref" "z" "w")))))
 
 (ert-deftest md-render-elisp-test-destination-depth ()
   "Bound nested destination scans and recover at subsequent good links."

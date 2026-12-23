@@ -19,8 +19,9 @@ It provides two views of the same buffer:
 
 This fork of [yibie/md-mode](https://github.com/yibie/md-mode) adds an
 opt-in Elisp parser for links and emphasis. It keeps source positions
-intact and uses Pandoc as an optional comparison. Strikethrough follows
-[GitHub Flavored Markdown](https://github.github.com/gfm/#strikethrough-extension-).
+intact and uses Pandoc as an optional comparison. Strikethrough and bare
+links follow GitHub’s Markdown preview, with one intentional exception.
+The Elisp preview links bare `ftp://` URLs. GitHub leaves them as plain text.
 The original regexp renderer remains the default.
 
 Read the [architecture guide and diagram](docs/architecture/inline-preview.md)
@@ -196,9 +197,18 @@ To start new buffers with the Elisp parser, set
 
 The parser handles nested and wrapped emphasis, balanced link destinations
 and multiline reference definitions. Both `~single~` and `~~double~~`
-produce strikethrough. Inline runs of three or more tildes stay literal. It
-recognizes links in angle brackets, bare HTTP, HTTPS, FTP and `www.` URLs,
-and email addresses. Inline and reference destinations support escaped
+produce strikethrough. Inline runs of three or more tildes stay literal.
+
+Bare HTTP, HTTPS and FTP links allow short hosts such as `http://localhost`.
+A bare `www.` link can start a line or follow whitespace, `(`, `*`, `_` or
+`~`. Open square brackets suppress bare URLs. Explicit Markdown links
+keep their own targets. Bare email addresses can include a `mailto:` or
+`xmpp:` prefix. Version strings such as `react@18.2.0` and compound prefixes
+such as `a-mailto:` stay plain. To make a custom label open an email
+address, use an explicit link like `[a-mailto:b@x.org](mailto:b@x.org)`.
+
+Links in angle brackets use separate CommonMark rules.
+Inline and reference destinations support escaped
 punctuation and HTML character references. Named references load a bundled
 Elisp table on demand. Markdown inside HTML blocks and tag attributes
 stays literal while text between inline tags can still be styled.
