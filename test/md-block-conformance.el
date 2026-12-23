@@ -310,15 +310,17 @@ The renderer includes leading indentation and, for fences, a newline."
                   #'< :key #'caddr))
 
 (defun md-block-conformance--view-result (expected actual)
-  "Compare EXPECTED with ACTUAL fence and table spans, including nesting."
-  (let* ((fences (md-block-conformance--spans expected "fence"))
-         (tables (md-block-conformance--spans expected "table"))
-         (code-ok (equal fences (md-block-conformance--spans actual "fence")))
-         (tables-ok (equal tables (md-block-conformance--spans actual "table"))))
-    (cond ((not (or fences tables (nth 2 actual))) ?-)
-          ((and code-ok tables-ok) ?.)
-          (code-ok ?T)
-          (tables-ok ?C)
+  "Compare positions in EXPECTED and ACTUAL before checking depth.
+D means every span was found but at least one depth was wrong."
+  (let ((fences (md-block-conformance--spans expected "fence"))
+        (tables (md-block-conformance--spans expected "table"))
+        (code (md-block-conformance--spans actual "fence"))
+        (grid (md-block-conformance--spans actual "table")))
+    (cond ((not (or fences tables code grid)) ?-)
+          ((and (equal fences code) (equal tables grid)) ?.)
+          ((equal (mapcar #'cddr fences) (mapcar #'cddr code))
+           (if (equal (mapcar #'cddr tables) (mapcar #'cddr grid)) ?D ?T))
+          ((equal (mapcar #'cddr tables) (mapcar #'cddr grid)) ?C)
           (t ?X))))
 
 (defun md-block-conformance--scores (seed count)
@@ -349,15 +351,18 @@ The renderer includes leading indentation and, for fences, a newline."
          (both (cl-count ?. scores))
          (groups (+ both (cl-count ?F scores)))
          (styles (+ both (cl-count ?B scores)))
-         (checked (- (length view) (cl-count ?- view))))
-    (princ (format "%-16s %6d %8d %8s %8s %12s\n" name count groups
+         (checked (- (length view) (cl-count ?- view)))
+         (exact (cl-count ?. view))
+         (position (+ exact (cl-count ?D view))))
+    (princ (format "%-16s %6d %8d %8s %8s %12s %10s\n" name count groups
                    (if generated styles "-") (if generated both "-")
                    (if (zerop checked) "-"
-                     (format "%d/%d" (cl-count ?. view) checked))))))
+                     (format "%d/%d" position checked))
+                   (if (zerop position) "-" (format "%d/%d" exact position))))))
 
 (defun md-block-conformance--summary (scores)
   "Print the per-family and separate aggregate results for SCORES."
-  (princ "Family            Cases   Groups   Styles     Both     Renderer\n")
+  (princ "Family            Cases   Groups   Styles     Both    Positions      Depth\n")
   (dolist (families (list md-block-conformance--upstream
                           md-block-conformance--families '(review pandoc)))
     (let ((generated (eq families md-block-conformance--families)) rows views)
@@ -475,7 +480,7 @@ Return the per-case scores without updating the checked-in baseline."
       (pcase-let* ((`(,family ,number ,scanner . ,rest) (split-string line))
                    (view (or (car rest) (make-string (length scanner) ?-))))
         (unless (and (string-match-p "\\`[.BFX-]+\\'" scanner)
-                     (string-match-p "\\`[.CTX-]+\\'" view)
+                     (string-match-p "\\`[.CDTX-]+\\'" view)
                      (= (length scanner) (length view)))
           (error "Malformed baseline row %s" line))
         (dotimes (i (length scanner))
@@ -508,6 +513,11 @@ Count each document once per direction, even if several checks changed."
                  (fixed (and to (/= (aref to 0) ?-)
                              (cl-set-difference a b)))
                  (broken (cl-set-difference b a)))
+            ;; Only compare depth when both versions located every span.
+            (when (and from to)
+              (pcase (list (aref from 1) (aref to 1))
+                (`(?. ?D) (push 'depth broken))
+                (`(?D ?.) (push 'depth fixed))))
             (unless (assoc family totals)
               (push (list family 0 0) totals))
             (when fixed (cl-incf (cadr (assoc family totals))))
@@ -551,9 +561,40 @@ Count each document once per direction, even if several checks changed."
      (should (equal (nth 2 actual) '(("table" 0 7 1 9 10))))
      (should (eq ?C (md-block-conformance--view-result expected actual)))))
   (let ((flat '(nil nil (("fence" 0 1 1 3 3)))))
-    (dolist (span '(("fence" 1 1 1 3 3) ("fence" 0 1 1 3 4)))
-      (should (eq ?C (md-block-conformance--view-result
-                      (list nil nil (list span)) flat))))))
+    (should (eq ?C (md-block-conformance--view-result
+                    '(nil nil (("fence" 0 1 1 3 4))) flat)))
+    (should (eq ?D (md-block-conformance--view-result
+                    '(nil nil (("fence" 1 1 1 3 3))) flat)))))
+
+(ert-deftest md-block-conformance-table-after-paragraph ()
+  "Locate a table and its header after prose, including in a quote."
+  (md-block-conformance--compare
+   '((spec 1 "intro\nmore\n  | a | b |\n  |---|---|\n  | c | d |\n")
+     (spec 2 "> intro\n> more\n>   | a | b |\n>   |---|---|\n>   | c | d |\n"))
+   (lambda (case expected actual)
+     (let* ((depth (1- (cadr case)))
+            (column (+ 3 (* depth 2)))
+            (end (+ column 8))
+            (table (list "table" depth 3 column 5 end))
+            (header (list "table_header" (1+ depth) 3 column 3 end)))
+       (should (member table (nth 2 expected)))
+       (should (member header (nth 2 expected)))
+       (if (zerop depth)
+           (should (eq ?. (md-block-conformance--view-result expected actual)))
+         (setf (cadr table) 0)
+         (should (eq ?D (md-block-conformance--view-result
+                         expected (list nil nil (list table))))))))))
+
+(ert-deftest md-block-conformance-depth-changes ()
+  "Credit a newly located nested fence even if the detector is flat."
+  (let ((report (md-block-conformance--changes
+                 "review 1 .... CDD.\n" "review 1 .... DC.D\n")))
+    (dolist (message '("review  2 fixed  2 broken"
+                       "review:1 .C -> .D fixed (fences)"
+                       "review:2 .D -> .C broken (fences)"
+                       "review:3 .D -> .. fixed (depth)"
+                       "review:4 .. -> .D broken (depth)"))
+      (should (string-search message report)))))
 
 (ert-deftest md-block-conformance-preview ()
   "Exercise both previews and restore exact source on the review examples."
@@ -582,25 +623,44 @@ Count each document once per direction, even if several checks changed."
                     (md-mode-show-source)
                     (should (equal (buffer-string) source)))))))
 
+(defun md-block-conformance--differences (reference detected)
+  "List missing, extra and unmet depth expectations in REFERENCE and DETECTED.
+A missing nested span also lacks its required depth.  Finding its position
+alone clears the missing entry without introducing a new failure."
+  (let (differences)
+    (dolist (span reference)
+      (let ((found (cl-find (cddr span) detected :key #'cddr :test #'equal)))
+        (unless found (push (cons 'missing span) differences))
+        (unless (= (cadr span) (or (cadr found) 0))
+          (push (cons 'depth span) differences))))
+    (dolist (span detected)
+      (unless (cl-find (cddr span) reference :key #'cddr :test #'equal)
+        (push (cons 'extra span) differences)))
+    (nreverse differences)))
+
+(ert-deftest md-block-conformance-document-depth ()
+  "Keep the depth expectation stable as a missing fence becomes flat."
+  (let* ((nested '(("fence" 1 349 3 351 5)))
+         (flat '(("fence" 0 349 3 351 5)))
+         (missing (md-block-conformance--differences nested nil))
+         (located (md-block-conformance--differences nested flat)))
+    (should (equal (mapcar #'car missing) '(missing depth)))
+    (should (equal (cdr missing) located))
+    (should-not (md-block-conformance--differences nested nested))))
+
 (defun md-block-conformance-document-diff ()
-  "Print each missing or extra renderer span in the pinned real documents."
+  "Print position and depth differences in the pinned real documents."
   (md-block-conformance--compare
    (md-block-conformance--fixtures 'pandoc)
    (lambda (case expected actual)
      (dolist (kind '("fence" "table"))
-       (let ((reference (md-block-conformance--spans expected kind))
-             (detected (md-block-conformance--spans actual kind)))
-         (dolist (direction '(missing extra))
-           (pcase-dolist (`(,_ ,depth ,line ,column ,end ,last)
-                          (if (eq direction 'missing)
-                              (cl-set-difference reference detected
-                                                 :test #'equal)
-                            (cl-set-difference detected reference
-                                               :test #'equal)))
-             (princ (format "%s %s %s %d %d:%d-%d:%d\n"
-                            (nth (1- (cadr case))
-                                 md-block-conformance--documents) direction
-                            kind depth line column end last)))))))))
+       (pcase-dolist (`(,issue ,_ ,depth ,line ,column ,end ,last)
+                      (md-block-conformance--differences
+                       (md-block-conformance--spans expected kind)
+                       (md-block-conformance--spans actual kind)))
+         (princ (format "%s %s %s %d %d:%d-%d:%d\n"
+                        (nth (1- (cadr case)) md-block-conformance--documents)
+                        issue kind depth line column end last)))))))
 
 (ert-deftest md-block-conformance-documents ()
   "Catch new span differences even in documents with known misses."

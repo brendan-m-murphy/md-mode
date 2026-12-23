@@ -1,8 +1,8 @@
 spec            1 .......................................B......................B.
 spec           65 ................................................................ ------------------------.C-.C.C..C.....C...-C.C.C.-CC-----------
 spec          129 ................................................................ --C-------------------------------------------------.-----------
-spec          193 ..........BB.....BB....B........B..BB........................... -----.T..TT..---------C-------------------------C--------------C
-spec          257 .............B......B.--...........B.............. -----------------------------------------C--C--C--
+spec          193 ..........BB.....BB....B........B..BB........................... -----.T..TT..---------C-------------------------D--------------D
+spec          257 .............B......B.--...........B.............. -----------------------------------------C--D--C--
 extensions      1 ......BB..............BB...BBB ..TT.TTTTT.....T----------.---
 regression      1 ...................BBB..B. ------------.-------------
 review          1 ..... XCCT.
@@ -23,14 +23,14 @@ quotes        257 FXXXXXX.XX.XX.XXFXXXX.XXXXXXXXXX.XXXX.XXXXX.XXXFXXX.XXX.X.XX.X
 quotes        321 XXXXXFX..X.XXX.XXX.XXXXXX.XXX.XXXXFXFXBXFXFXX.XX.XXXXX.XXXFX.XXX
 quotes        385 XXXBXBX.XXXXXX.XBX.XXXXXXXXBXXXXXFXBX.BXXF.XXXBXXBXXXXXXXXXXXXXX
 quotes        449 BXXX.XXBXXXBX.XXXX.XXX.XBXXB.XF.F..BFXBX.X..XXXXX.XXB..XXXXXBXXF
-fences          1 .X....B..X.....X....X......X....X.X.........B.X....X.BB.X.X..... CC.CCCCCCCCC.C.C.CCCCC.C.CCCCCCCCCCCCCCCC.CCC.CCCCCC-CCCC.CC-CCC
-fences         65 ......X......X..X.X.X......XX.X......X........X..............X.X CCCCCCC.CCCCCCC.C.C.CCCC.CCCCCCCCCCCCCCCCCCCCCCCCC.CCCCCCCCC.-.C
-fences        129 .XB......X.X...........X.X..X.B.X....X......B....X.X......X....X CCCCCCCCCC.C.C.CCCCCCC.CCCCCCCC.CCCCCCCCCCCCC.CCCCCCC.C.C.CCC.CC
-fences        193 ....X......X.XX...X....X.X......B....X....X....X.X.X.......X.X.X C.CCCCC.CCCCCCC.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.CCCC-CCCCCCCCCC
-fences        257 ....X....X.............B.X....X......X..X.X.X.......B.X.X....... CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.CCCCCCCC
-fences        321 ..X.............X.XX.B....B...X..X.X....X................X...... CCCCCCCCCCCCCCC.CCCCCCCC.CCCCCCC.CCCCCCCCCCCCCCC.C.CCCCCCC.C.CCC
-fences        385 ....X....X.X..X....X........X....X.X......X....X...........X.X.. CC.CCCCC.C.C.CCCCCCCC.CCC.CCC.CCCCCCCCCCCCC.C.CCCCC.C.C.CCCCCCC.
-fences        449 ..X......X.XX...X..B.X.X..X...X....X..B...B..X.X.X.........X.X.. CCC.C.CCCCCCCCCCCCCC.CCCCCCCCCCC.CCCCCCCCCC-CC.C.CCCCCCC.C.CCCCC
+fences          1 .X....B..X.....X....X......X....X.X.........B.X....X.BB.X.X..... CC.CDCCDCCCC.C.C.CCCCD.D.CCCDDCDDCCCDDCCD.CCC.CDCCCC-CCDC.CC-CCC
+fences         65 ......X......X..X.X.X......XX.X......X........X..............X.X CCCCCCC.CCDDCCC.C.C.CCCC.DCCCCCCCCCDCCCCCCCCCCCCCC.CCCCCCCDC.-.C
+fences        129 .XB......X.X...........X.X..X.B.X....X......B....X.X......X....X CCCCDCDCCC.C.C.CCCCCDC.CCCCCCCC.CCCDCCCDCCCCC.CCCDCCC.C.C.CCC.CD
+fences        193 ....X......X.XX...X....X.X......B....X....X....X.X.X.......X.X.X C.CCCCC.CDCCCCC.CCCCCCCDCCCCCCCCCDCCCCCCCCDCCCCC.CCCD-CCDCCCCCCC
+fences        257 ....X....X.............B.X....X......X..X.X.X.......B.X.X....... CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCDCCCCCD.CCCCCCDD
+fences        321 ..X.............X.XX.B....B...X..X.X....X................X...... DCCCCCDCDCCCCCC.DDCCCCDC.DCCCCDD.DCCCCDCCDDCCCCC.C.CCCCDCD.C.CCC
+fences        385 ....X....X.X..X....X........X....X.X......X....X...........X.X.. DD.CDCCC.C.C.CCCCCDCD.CCC.CDC.CCCCCCCDCCCCC.C.CDCCC.C.C.CCCCCDC.
+fences        449 ..X......X.XX...X..B.X.X..X...X....X..B...B..X.X.X.........X.X.. CCC.C.CDCCCCCCCCCCCC.CCCCCCCCCCC.CCCCCCCDCC-CC.C.CDCCCCC.C.CCCCC
 html            1 .X..X.........................................X.................
 html           65 .....X..X..X.XX.X........X....XX...X.XXXXX.X.....X.XB..X.BBX.X.B
 html          129 X..XXX...XX..X..XX..X.XX...X.XXXX.....X.......................X.

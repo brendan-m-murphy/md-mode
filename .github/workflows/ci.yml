@@ -152,7 +152,7 @@ jobs:
           sh test/run-block-conformance.sh | tee "$RUNNER_TEMP/blocks.txt" || status=$?
           {
             echo '### Block conformance with cmark-gfm'
-            echo 'Renderer counts exact matches where either side found a fence or table.'
+            echo 'Positions compare fences and tables. Depth checks the position matches.'
             echo '```text'
             cat "$RUNNER_TEMP/blocks.txt"
             echo '```'

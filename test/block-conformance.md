@@ -22,25 +22,33 @@ closing fence for a new opener and swallow the next heading.
 
 The suite runs `md-render--source-blocks` and `md-render--find-tables`
 on unmodified source, excluding tables inside the detected fences.
-**Renderer** counts exact matches among documents where either side
-found a fence or table. This includes false positives. A document with
-neither contributes nothing to this column.
+**Positions** counts documents where every fence and table matches by
+type and coordinates. The denominator includes documents where either
+side found at least one of these blocks, including false positives.
+**Depth** checks nesting only among the position matches.
 
-| Corpus | Documents | Matching prose groups | Matching fence and table spans |
-|---|---:|---:|---:|
-| Upstream | 360 | 336 | 32/60 |
-| Generated | 4,096 | 2,571 | 60/806 |
-| Issue examples and a working control | 5 | 5 | 1/5 |
-| Pandoc 3.5 manual and 19 guides | 20 | 20 | 10/13 |
+| Corpus | Documents | Matching prose groups | Positions | Depth |
+|---|---:|---:|---:|---:|
+| Upstream | 360 | 336 | 35/60 | 32/35 |
+| Generated | 4,096 | 2,571 | 122/806 | 60/122 |
+| Issue examples and a working control | 5 | 5 | 1/5 | 1/1 |
+| Pandoc 3.5 manual and 19 guides | 20 | 20 | 10/13 | 10/10 |
 
 The reference adapter records every block in tree order with its type,
 depth, start and end lines, and inclusive byte columns. Top-level depth
 is zero. The renderer returns flat ranges. We trim leading indentation
 and a terminal newline and compare the ordered spans for each type,
-including depth. A nested fence reported at the top level fails even
-when its coordinates match. Replay prints the reference tree for small
+then check depth separately. This gives the flat detector credit for
+finding a nested fence. Replay prints the reference tree for small
 examples. Comparing parents across the full tree will require a parser
 that returns them.
+
+When a table interrupts prose, cmark-gfm can give the table and header
+the preceding paragraph’s start. The adapter subtracts the row count
+(including the header) from the last line, allowing for the delimiter.
+It reads the header column from that source line after indentation and
+quote prefixes. All 259 reference tables have a delimiter on the next
+line, including 229 generated tables.
 
 **Preview checks** cover the four examples in issue order and a working
 fence, heading and table. They exercise `md-mode-render` with both
@@ -62,8 +70,10 @@ Only three files have differing renderer spans.
 | `pandoc:12` | `doc/lua-filters.md` | 2 extra fences |
 
 The [span baseline](block-documents.txt) records every difference by
-file, direction, type, depth and coordinates. A new miss in one of these
-files fails the test even when a fix elsewhere cancels it out.
+file, type and coordinates. A missing nested block has both a `missing`
+entry and an unmet `depth` entry. Locating it with a flat detector clears
+the first entry. Reporting its correct depth clears the second. A new
+miss fails the test even when a fix elsewhere cancels it out.
 
 ## Scanner examples
 
@@ -193,7 +203,9 @@ first example number. Each character in a column represents one case.
 - The scanner column uses `B` for grouping differences, `F` for formatting
   differences and `X` for both. Only generated cases get style checks.
 - The optional renderer column uses `C` for code fence differences,
-  `T` for table differences and `X` for both.
+  `T` for table differences and `X` for both. `D` means every position
+  matched but at least one depth differed. A change from `C` to `D` fixes
+  fence detection. The reverse is a regression.
 - `.` means agreement. `-` marks a disabled scanner example or a case
   with no fences or tables on either side. An omitted renderer column
   is equivalent to all dashes.

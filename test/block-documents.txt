@@ -112,6 +112,7 @@ doc/filters.md missing fence 0 224:1-240:3
 doc/filters.md missing fence 0 279:1-296:4
 doc/filters.md missing fence 0 311:1-321:4
 doc/filters.md missing fence 1 349:3-351:5
+doc/filters.md depth fence 1 349:3-351:5
 doc/filters.md missing fence 0 366:1-388:3
 doc/lua-filters.md extra fence 0 438:5-442:7
 doc/lua-filters.md extra fence 0 446:5-451:7
