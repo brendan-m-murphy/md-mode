@@ -15,6 +15,20 @@ It provides two views of the same buffer:
 - **Rendered view** removes the visible markup and presents a read-only,
   in-buffer rendering. `C-c C-v` returns to the exact editable source.
 
+## Inline preview in this fork
+
+This fork of [yibie/md-mode](https://github.com/yibie/md-mode) adds an
+opt-in Elisp parser for links and emphasis. It keeps source positions
+intact and uses Pandoc as an optional comparison. Strikethrough and bare
+links follow GitHub’s Markdown preview, with one intentional exception.
+The Elisp preview links bare `ftp://` URLs. GitHub leaves them as plain text.
+The original regexp renderer remains the default.
+
+Read the [architecture guide and diagram](docs/architecture/inline-preview.md)
+for the module boundaries, a worked example and instructions for trying
+this checkout. The [conformance report](test/inline-conformance.md) describes
+what the comparison measures and where the two previews differ.
+
 ## Demo
 
 ![Moving and promoting Markdown headings in md-mode](docs/demo.gif)
@@ -42,7 +56,7 @@ window is resized](https://github.com/yibie/md-mode/releases/download/v0.4.1/md-
 - **No required preview toolchain.** The core in-buffer renderer needs no
   Pandoc, browser, or external Markdown processor. Optional local tools add
   previews for LaTeX math, Mermaid, PlantUML, and Graphviz diagrams.
-- **Small and self-contained.** `md-mode` depends only on Emacs 29.1 or newer.
+- **Core dependencies.** Emacs 29.1 or newer and TextUI 0.7.0 or newer.
 
 ## Compared with markdown-mode
 
@@ -93,7 +107,8 @@ restricted server mode to limit external resource loading.
 
 ## Installation
 
-Install TextUI first, then `md-mode`, directly from the repositories:
+To test the fork, follow the [checkout instructions](docs/architecture/inline-preview.md#reviewing-changes).
+The examples below install upstream md-mode and TextUI.
 
 ```text
 M-x package-vc-install RET https://github.com/yibie/textui RET
@@ -172,6 +187,45 @@ the source view is restored.
 | TAB        | Move to the next heading, wrapping to first  |
 | g          | Re-render from the current Markdown source  |
 | C-c C-v    | Return to the editable source view           |
+
+#### Experimental inline parsers
+
+Use `M-x md-mode-toggle-elisp-preview` to try the source-aware Elisp parser
+in this buffer. Run it again to return to the default regexp renderer.
+To start new buffers with the Elisp parser, set
+`(setq-default md-mode-inline-parser 'elisp)`.
+
+The parser handles nested and wrapped emphasis, balanced link destinations
+and multiline reference definitions. Both `~single~` and `~~double~~`
+produce strikethrough. Inline runs of three or more tildes stay literal.
+
+Bare HTTP, HTTPS and FTP links allow short hosts such as `http://localhost`.
+A bare `www.` link can start a line or follow whitespace, `(`, `*`, `_` or
+`~`. Open square brackets suppress bare URLs. Explicit Markdown links
+keep their own targets. Bare email addresses can include a `mailto:` or
+`xmpp:` prefix. Version strings such as `react@18.2.0` and compound prefixes
+such as `a-mailto:` stay plain. To make a custom label open an email
+address, use an explicit link like `[a-mailto:b@x.org](mailto:b@x.org)`.
+
+Links in angle brackets use separate CommonMark rules.
+Inline and reference destinations support escaped
+punctuation and HTML character references. Named references load a bundled
+Elisp table on demand. Markdown inside HTML blocks and tag attributes
+stays literal while text between inline tags can still be styled.
+It hides delimiters with text properties so link and emphasis
+positions still refer to the original Markdown.
+
+The scanner tracks indentation in list items and footnotes, recognizes
+quoted fences and wrapped quoted paragraphs, and splits pipe tables at
+unescaped cell boundaries. It has no full block tree. Mixed list and
+quote nesting, unusual table layouts and image descriptions still need
+more coverage. Bare link destinations accept up to 32 nested parentheses.
+
+With Pandoc on PATH and Emacs built with libxml2, use
+`M-x md-mode-toggle-pandoc-preview` to compare against Pandoc's
+`gfm+sourcepos` reader. Run it again to return to the selected native
+parser. Both previews share the same faces and clickable links. Tables,
+blocks, images and math still use md-mode's renderer.
 
 ### Lists and tasks
 
@@ -285,7 +339,8 @@ Local media rendering:
 | Option | Default | Purpose |
 |--------|---------|---------|
 | `md-render-math-enabled` | `t` | Render supported LaTeX math when local tools are available |
-| `md-render-math-scale` | `1.0` | Scale generated math previews |
+| `md-render-math-scale` | `1.0` | Base scale for generated math previews |
+| `md-render-display-math-scale` | `1.35` | Extra scale multiplier for display equations |
 | `md-render-mermaid-enabled` | `t` | Render Mermaid fenced blocks |
 | `md-render-mermaid-command` | `"mmdc"` | Select the Mermaid CLI executable |
 | `md-render-mermaid-browser` | `nil` | Select a browser executable, or auto-detect one |
@@ -433,13 +488,28 @@ are not included.
 
 ## Development
 
-Run the complete test suite:
+[GitHub Actions](.github/workflows/ci.yml) runs ERT and byte-compiles the
+package with warnings treated as errors on Emacs 29.1 and 30.2. It runs on
+pull requests and pushes to `codex/md-mode-integration` or `main`. The Emacs
+30.2 job also compares the Elisp parser with Pandoc 3.5 using pinned fixtures
+and includes the results in the run summary.
+
+Run the regression tests locally:
 
 ```sh
 emacs -Q --batch -L . -L /path/to/textui \
-  -l test/md-mode-tests.el \
+  -l test/md-mode-tests.el -l test/md-render-pandoc-tests.el \
   -f ert-run-tests-batch-and-exit
 ```
+
+The Elisp regression tests run without Pandoc. When Pandoc and libxml2
+are available, the suite also compares faces, hidden markup and link
+destinations character by character on a shared fixture.
+
+For a broader comparison against Pandoc, run the optional
+[upstream inline tests](test/inline-conformance.md). The report separates
+missed formatting, unexpected formatting, link or nesting differences and
+source-position differences.
 
 The renderer is split by concern and built on TextUI:
 
@@ -447,7 +517,10 @@ The renderer is split by concern and built on TextUI:
 | --- | --- |
 | `md-render.el` | Entry points: `md-render-replace-markup`, `md-render-convert` |
 | `md-render-core.el` | Faces, options, protected ranges, render context, reconstruction, streaming watermark |
-| `md-render-inline.el` | Emphasis, headings, inline code, links |
+| `md-parse-inline.el` | Pure Elisp parser returning source ranges for links and emphasis |
+| `md-parse-entities.el` | HTML named character references for link destinations |
+| `md-render-inline.el` | Emphasis, headings, inline code, links and source-range styling |
+| `md-render-pandoc.el` | Optional Pandoc reader and source-position conversion |
 | `md-render-block.el` | Rules, callouts, block quotes, source panels, continuation layout |
 | `md-render-media.el` | Images, LaTeX math and diagram previews |
 | `md-render-table.el` | Text-grid tables and the TextUI `md-render-table-widget` |

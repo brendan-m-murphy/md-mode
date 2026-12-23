@@ -920,6 +920,22 @@
                     (region-beginning) (region-end))
                    "> One\n> Two\n"))))
 
+(ert-deftest md-mode-one-line-triple-backticks ()
+  "Keep inline backtick runs from swallowing the rest of a document."
+  (dolist (parser '(regexp elisp))
+    (let ((source "```code``` then *visible*\n\n# Next\n\n[after](url)\n"))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (setq-local md-mode-inline-parser parser)
+        (goto-char (point-max))
+        (should-not (md-mode--inside-fenced-block-p))
+        (md-mode-render)
+        (should (md-mode-tests--has-face-p "visible" 'md-render-italic))
+        (should (md-mode-tests--has-face-p "after" 'md-render-link))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
 (ert-deftest md-mode-styles-fenced-code-blocks ()
   (with-temp-buffer
     (insert "```elisp\n(message \"**not bold**\")\n| A | B |\n|---|---|\n```\n")
@@ -1521,6 +1537,22 @@
       (should-not (buffer-modified-p))
       (should (eq buffer-undo-list undo)))))
 
+(defmacro md-mode-tests--with-table-pixel-mocks (&rest body)
+  "Run BODY with deterministic table pixel measurement.
+Mock font width as well as GUI detection so batch tests need no real fonts.
+The mocked window fits more characters than these tests lay out, so the
+pixel clamp, which is tested separately, stays out of their way."
+  `(cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+             ((symbol-function 'window-font-width) (lambda (&rest _) 10))
+             ((symbol-function 'md-render--window-columns)
+              (lambda (&rest _) 1000))
+             ((symbol-function 'md-render--table-char-pixel-width)
+              (lambda (_) 10))
+             ((symbol-function 'md-render--table-measure-string)
+              (lambda (string _)
+                (md-mode-tests--table-test-string-pixels string))))
+     ,@body))
+
 (ert-deftest md-mode-table-widget-aligns-mixed-font-borders-in-pixels ()
   (with-temp-buffer
     (let* ((source (concat "| Module | Target | State |\n"
@@ -1529,31 +1561,21 @@
                            "| 中文 | plain text | 完成 |\n"))
            (widget (widget-convert 'md-render-table-widget :value source))
            (md-render-table-wrap-columns t))
-      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
-                ((symbol-function 'window-font-width) (lambda (&rest _) 10))
-                ;; The clamped budget is covered by its own test; here the
-                ;; pixel allocation for these widths is what matters.
-                ((symbol-function 'md-render--window-columns)
-                 (lambda (&rest _) 1000))
-                ((symbol-function 'md-render--table-char-pixel-width)
-                 (lambda (_) 10))
-                ((symbol-function 'md-render--table-measure-string)
-                 (lambda (string _)
-                   (md-mode-tests--table-test-string-pixels string))))
-        (let ((wide (md-render--table-widget-layout widget 72))
-              (narrow (md-render--table-widget-layout widget 20)))
-          (should-not (equal wide narrow))
-          (dolist (rendered (list wide narrow))
-            (let* ((lines (split-string rendered "\n"))
-                   (expected (md-mode-tests--table-test-border-offsets
-                              (car lines))))
-              (should (eq (aref (car lines) 0) ?┌))
-              (should (eq (aref (car (last lines)) 0) ?└))
-              (should (= (length expected) 4))
-              (dolist (line lines)
-                (should (equal
-                         (md-mode-tests--table-test-border-offsets line)
-                         expected))))))))))
+      (md-mode-tests--with-table-pixel-mocks
+       (let ((wide (md-render--table-widget-layout widget 72))
+             (narrow (md-render--table-widget-layout widget 20)))
+         (should-not (equal wide narrow))
+         (dolist (rendered (list wide narrow))
+           (let* ((lines (split-string rendered "\n"))
+                  (expected (md-mode-tests--table-test-border-offsets
+                             (car lines))))
+             (should (eq (aref (car lines) 0) ?┌))
+             (should (eq (aref (car (last lines)) 0) ?└))
+             (should (= (length expected) 4))
+             (dolist (line lines)
+               (should (equal
+                        (md-mode-tests--table-test-border-offsets line)
+                        expected))))))))))
 
 (ert-deftest md-mode-table-widget-preserves-gfm-alignment-in-pixels ()
   (with-temp-buffer
@@ -1561,36 +1583,30 @@
                            "| :--- | ---: | :---: |\n"
                            "| x | y | 中 |\n"))
            (widget (widget-convert 'md-render-table-widget :value source)))
-      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
-                ((symbol-function 'window-font-width) (lambda (&rest _) 10))
-                ((symbol-function 'md-render--table-char-pixel-width)
-                 (lambda (_) 10))
-                ((symbol-function 'md-render--table-measure-string)
-                 (lambda (string _)
-                   (md-mode-tests--table-test-string-pixels string))))
-        (let* ((rendered (md-render--table-widget-layout widget 72))
-               (line (seq-find (lambda (candidate)
-                                 (string-match-p (rx "x") candidate))
-                               (split-string rendered "\n")))
-               (borders (md-mode-tests--table-test-border-offsets line))
-               (x-index (string-match (rx "x") line))
-               (y-index (string-match (rx "y") line))
-               (cjk-index (string-match (rx "中") line))
-               (x-start (md-mode-tests--table-test-string-pixels
-                         (substring line 0 x-index)))
-               (y-start (md-mode-tests--table-test-string-pixels
-                         (substring line 0 y-index)))
-               (cjk-start (md-mode-tests--table-test-string-pixels
-                           (substring line 0 cjk-index)))
-               (boundary-width
-                (apply #'max
-                       (mapcar #'md-mode-tests--table-test-char-pixels
-                               '(?│ ?┌ ?┬ ?┐ ?├ ?┼ ?┤ ?└ ?┴ ?┘)))))
-          (should (= (- x-start (nth 0 borders) boundary-width) 10))
-          (should (= (- (nth 2 borders) y-start 10) 10))
-          (should (<= (abs (- (- cjk-start (nth 2 borders) boundary-width)
-                              (- (nth 3 borders) cjk-start 17)))
-                      10)))))))
+      (md-mode-tests--with-table-pixel-mocks
+       (let* ((rendered (md-render--table-widget-layout widget 72))
+              (line (seq-find (lambda (candidate)
+                                (string-match-p (rx "x") candidate))
+                              (split-string rendered "\n")))
+              (borders (md-mode-tests--table-test-border-offsets line))
+              (x-index (string-match (rx "x") line))
+              (y-index (string-match (rx "y") line))
+              (cjk-index (string-match (rx "中") line))
+              (x-start (md-mode-tests--table-test-string-pixels
+                        (substring line 0 x-index)))
+              (y-start (md-mode-tests--table-test-string-pixels
+                        (substring line 0 y-index)))
+              (cjk-start (md-mode-tests--table-test-string-pixels
+                          (substring line 0 cjk-index)))
+              (boundary-width
+               (apply #'max
+                      (mapcar #'md-mode-tests--table-test-char-pixels
+                              '(?│ ?┌ ?┬ ?┐ ?├ ?┼ ?┤ ?└ ?┴ ?┘)))))
+         (should (= (- x-start (nth 0 borders) boundary-width) 10))
+         (should (= (- (nth 2 borders) y-start 10) 10))
+         (should (<= (abs (- (- cjk-start (nth 2 borders) boundary-width)
+                             (- (nth 3 borders) cjk-start 17)))
+                     10)))))))
 
 (ert-deftest md-mode-table-widget-navigation-survives-framing ()
   (with-temp-buffer
@@ -1610,20 +1626,14 @@
     (let* ((source (concat "| 名称 | 状态 |\n| --- | --- |\n"
                            "| 超长中文内容😀😀 | ready |\n"))
            (widget (widget-convert 'md-render-table-widget :value source)))
-      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
-                ((symbol-function 'window-font-width) (lambda (&rest _) 10))
-                ((symbol-function 'md-render--table-char-pixel-width)
-                 (lambda (_) 10))
-                ((symbol-function 'md-render--table-measure-string)
-                 (lambda (string _)
-                   (md-mode-tests--table-test-string-pixels string))))
-        (let* ((lines (split-string
-                       (md-render--table-widget-layout widget 12) "\n"))
-               (rule-width (md-mode-tests--table-test-string-pixels
-                            (car lines))))
-          (dolist (line lines)
-            (should (<= (md-mode-tests--table-test-string-pixels line)
-                        rule-width))))))))
+      (md-mode-tests--with-table-pixel-mocks
+       (let* ((lines (split-string
+                      (md-render--table-widget-layout widget 12) "\n"))
+              (rule-width (md-mode-tests--table-test-string-pixels
+                           (car lines))))
+         (dolist (line lines)
+           (should (<= (md-mode-tests--table-test-string-pixels line)
+                       rule-width))))))))
 
 (ert-deftest md-mode-table-widget-budget-never-exceeds-window-pixels ()
   "A `fixed-pitch' wider than the frame font must not widen the table.
@@ -1656,22 +1666,6 @@ window's 700 real pixels instead of 1000."
         (dolist (line (split-string
                        (md-render--table-widget-layout widget 100) "\n"))
           (should (<= (md-mode-tests--table-test-string-pixels line) 700)))))))
-
-(defmacro md-mode-tests--with-table-pixel-mocks (&rest body)
-  "Run BODY with deterministic table pixel measurement.
-Mock font width as well as GUI detection so batch tests need no real fonts.
-The mocked window fits more characters than these tests lay out, so the
-pixel clamp, which is tested separately, stays out of their way."
-  `(cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
-             ((symbol-function 'window-font-width) (lambda (&rest _) 10))
-             ((symbol-function 'md-render--window-columns)
-              (lambda (&rest _) 1000))
-             ((symbol-function 'md-render--table-char-pixel-width)
-              (lambda (_) 10))
-             ((symbol-function 'md-render--table-measure-string)
-              (lambda (string _)
-                (md-mode-tests--table-test-string-pixels string))))
-     ,@body))
 
 (ert-deftest md-mode-table-widget-longest-token-pixels ()
   (md-mode-tests--with-table-pixel-mocks
@@ -1784,15 +1778,9 @@ character per line."
                            "| A | 中文 and a long natural-width value |\n"))
            (widget (widget-convert 'md-render-table-widget :value source))
            (md-render-table-wrap-columns nil))
-      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
-                ((symbol-function 'window-font-width) (lambda (&rest _) 10))
-                ((symbol-function 'md-render--table-char-pixel-width)
-                 (lambda (_) 10))
-                ((symbol-function 'md-render--table-measure-string)
-                 (lambda (string _)
-                   (md-mode-tests--table-test-string-pixels string))))
-        (should (equal (md-render--table-widget-layout widget 12)
-                       (md-render--table-widget-layout widget 80)))))))
+      (md-mode-tests--with-table-pixel-mocks
+       (should (equal (md-render--table-widget-layout widget 12)
+                      (md-render--table-widget-layout widget 80)))))))
 
 (ert-deftest md-mode-table-widget-wrap-keeps-graphemes-intact ()
   (with-temp-buffer
@@ -2074,6 +2062,8 @@ always overstates the usable width."
            (calls 0))
       (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
                 ((symbol-function 'window-font-width) (lambda (&rest _) 10))
+                ((symbol-function 'md-render--window-columns)
+                 (lambda (&rest _) 1000))
                 ((symbol-function 'md-render--table-char-pixel-width)
                  (lambda (_) 10))
                 ((symbol-function 'md-render--table-measure-string)

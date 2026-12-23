@@ -1,0 +1,101 @@
+name: Markdown preview
+
+on:
+  pull_request:
+  push:
+    branches: [main, codex/md-mode-integration]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Emacs ${{ matrix.emacs }}${{ matrix.emacs == '30.2' && ' with Pandoc 3.5' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs: ['29.1', '30.2']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out TextUI 0.9.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: yibie/textui
+          ref: f3bf19109a1e5304ffcadd61809e975b47350e7c
+          path: .ci/textui
+          persist-credentials: false
+
+      - uses: purcell/setup-emacs@bdc64dc730ae1fcba200bfd52cb1b4cf6159cbe5 # v8.0
+        with:
+          version: ${{ matrix.emacs }}
+
+      - name: Install Pandoc 3.5 for the reference preview
+        if: matrix.emacs == '30.2'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/jgm/pandoc/releases/download/3.5/pandoc-3.5-linux-amd64.tar.gz \
+            -o pandoc.tar.gz
+          echo 'a46b448ad9e7e5bd898a0606a2a67acbf4bc7714b24dc68931e9a47d7b807015  pandoc.tar.gz' | sha256sum --check
+          tar -xzf pandoc.tar.gz pandoc-3.5/bin/pandoc
+          echo "$RUNNER_TEMP/pandoc-3.5/bin" >> "$GITHUB_PATH"
+          emacs -Q --batch --eval '(unless (libxml-available-p) (error "Emacs requires libxml2"))'
+
+      - name: Run ERT regression tests
+        run: |
+          emacs --version
+          emacs -Q --batch -L . -L .ci/textui \
+            -l test/md-mode-tests.el -l test/md-render-pandoc-tests.el \
+            -f ert-run-tests-batch-and-exit
+
+      - name: Byte-compile with warnings as errors
+        run: |
+          emacs -Q --batch -L . -L .ci/textui \
+            --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile ./*.el
+
+      - name: Check out CommonMark and extension fixtures
+        if: matrix.emacs == '30.2'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jgm/commonmark-hs
+          ref: 53c6a80ba8d00ab11d9f7bd7326952ae69f6e652
+          path: .ci/commonmark-hs
+          persist-credentials: false
+
+      - name: Check out Pandoc 3.5 fixtures
+        if: matrix.emacs == '30.2'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jgm/pandoc
+          ref: 31e4fabbb29d302eb972d25ce4aa10dd26bfbadc
+          path: .ci/pandoc
+          persist-credentials: false
+
+      - name: Check GFM and Pandoc conformance
+        if: matrix.emacs == '30.2'
+        shell: bash
+        env:
+          COMMONMARK_HS_DIR: ${{ github.workspace }}/.ci/commonmark-hs
+          PANDOC_DIR: ${{ github.workspace }}/.ci/pandoc
+        run: |
+          pandoc --version
+          emacs -Q --batch -L . -L .ci/textui \
+            -l test/md-inline-conformance.el -f ert-run-tests-batch-and-exit \
+            | tee "$RUNNER_TEMP/inline-report.txt"
+          {
+            echo '### Inline comparison with Pandoc 3.5'
+            echo 'See test/inline-conformance.md for intentional GFM differences.'
+            echo '```text'
+            sed -n '/^Section /,$p' "$RUNNER_TEMP/inline-report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -44,6 +44,13 @@
 (require 'text-property-search)
 (require 'textui)
 
+;; These primitives are absent from some terminal-only Emacs builds.
+(declare-function font-at "font.c" (position &optional window string))
+(declare-function set-fontset-font "fontset.c"
+                  (fontset characters font-spec &optional frame add))
+
+(autoload 'md-render-pandoc-inline "md-render-pandoc")
+
 (defgroup md nil
   "Edit and render Markdown buffers."
   :group 'text)
@@ -76,6 +83,21 @@ CHAR-TICK and the accessible MIN and MAX positions determine validity.")
   "When non-nil, fold front matter when entering `md-mode'."
   :type 'boolean
   :group 'md)
+
+(defcustom md-mode-inline-parser 'regexp
+  "Select the inline parser for Markdown previews.
+Use `elisp' for source-aware links and emphasis or `regexp' for the
+original renderer.  `md-mode-pandoc-preview' overrides this setting."
+  :type '(choice (const regexp) (const elisp))
+  :group 'md)
+(make-variable-buffer-local 'md-mode-inline-parser)
+
+(defcustom md-mode-pandoc-preview nil
+  "Whether to use Pandoc for links and emphasis in the rendered view.
+Requires Pandoc on PATH and Emacs built with libxml2."
+  :type 'boolean
+  :group 'md)
+(make-variable-buffer-local 'md-mode-pandoc-preview)
 
 (defcustom md-mode-table-relayout-delay 0.15
   "Seconds of idle time before rendered tables follow a window resize.
@@ -281,7 +303,7 @@ independent editing mode."
   "Regexp matching a possible Markdown table row.")
 
 (defconst md-mode--fence-regexp
-  "^[ \t]*\\(```\\).*$"
+  "^[ \t]*\\(`\\{3,\\}\\)[^`\n]*$"
   "Regexp matching a fenced code block delimiter.")
 
 (defconst md-mode--heading-regexp
@@ -1817,7 +1839,7 @@ Ignore _OLD-LENGTH, the length of the replaced text."
             'md-render-header-1
           'md-render-header-2))
      (2 'md-mode-markup))
-    ("^[ \t]*```.*$" (0 'md-render-source-block-language t))
+    (,md-mode--fence-regexp (0 'md-render-source-block-language t))
     ("^[ \t]*>[ \t]+\\(\\[!\\(?:NOTE\\|TIP\\|IMPORTANT\\|WARNING\\|CAUTION\\)\\]\\)"
      (1 'md-mode-callout prepend))
     ("^\\(######\\)[ \t]+\\(.+\\)$"
@@ -1877,7 +1899,7 @@ Preserve rendered properties when Font Lock is disabled or restarted."
     (font-lock-default-unfontify-region begin end)))
 
 (defun md-mode--ensure-mode ()
-  "Signal a user error unless the current buffer uses `md-mode'."
+  "Require the current buffer to be in `md-mode'."
   (unless (derived-mode-p 'md-mode)
     (user-error "Not in md-mode")))
 
@@ -2463,6 +2485,7 @@ one relayout when it ends instead of one per step."
 (defun md-mode--attach-table-widgets ()
   "Replace rendered table strings with width-aware table widgets."
   (md-mode--clear-table-widgets)
+  (add-hook 'md-render--table-media-ready-hook #'md-mode--refresh-table-media nil t)
   (let ((position (point-min))
         (width (md-mode--render-width)))
     (while (< position (point-max))
@@ -2499,23 +2522,29 @@ one relayout when it ends instead of one per step."
             (setq position end)))))
     (setq md-mode--table-widget-width width)))
 
-(defun md-mode--refresh-table-widget-layout (&optional force)
+(defun md-mode--refresh-table-widget-layout (&optional force table-start)
   "Relayout table widgets when all visible windows have one width.
-When FORCE is non-nil, relayout even when the character width is unchanged."
+When FORCE is non-nil, relayout even when the character width is unchanged.
+With TABLE-START, relayout only that table at its existing width."
   (when (and md-mode--rendered-p md-mode--table-widgets)
-    (let* ((windows (get-buffer-window-list (current-buffer) nil t))
-           (widths (delete-dups (mapcar #'md-render--window-columns windows))))
-      (when (and (= (length widths) 1)
-                 (or force
-                     (not (equal (car widths)
-                                 md-mode--table-widget-width))))
+    (let* ((widget (and table-start
+                        (cl-find table-start md-mode--table-widgets
+                                 :key (lambda (item)
+                                        (marker-position (widget-get item :from))))))
+           (widgets (if table-start (and widget (list widget)) md-mode--table-widgets))
+           (width (if table-start
+                      md-mode--table-widget-width
+                    (let* ((windows (get-buffer-window-list (current-buffer) nil t))
+                           (widths (delete-dups (mapcar #'md-render--window-columns windows))))
+                      (when (= (length widths) 1)
+                        (car widths))))))
+      (when (and widgets width (or force (not (equal width md-mode--table-widget-width))))
         (let ((modified (buffer-modified-p))
               (buffer-undo-list t)
-              (inhibit-read-only t)
-              (width (car widths)))
+              (inhibit-read-only t))
           (save-excursion
             (with-silent-modifications
-              (dolist (widget md-mode--table-widgets)
+              (dolist (widget widgets)
                 (let* ((from (marker-position (widget-get widget :from)))
                        (to (marker-position (widget-get widget :to)))
                        (source (widget-get widget :value))
@@ -2542,6 +2571,16 @@ When FORCE is non-nil, relayout even when the character width is unchanged."
                   (textui-attach-widget widget from to)))
               (setq md-mode--table-widget-width width)))
           (set-buffer-modified-p modified))))))
+
+(defun md-mode--refresh-table-media (start)
+  "Relayout the table at START after a preview image arrives."
+  (let* ((end (next-single-property-change start 'md-render-table-source nil (point-max)))
+         (offset (and (<= start (point)) (< (point) end) (- (point) start))))
+    (md-mode--refresh-table-widget-layout t start)
+    (when offset
+      (goto-char (min (+ start offset)
+                      (1- (next-single-property-change
+                           start 'md-render-table-source nil (point-max))))))))
 
 (defun md-mode--refresh-table-widget-layout-after-scale ()
   "Relayout rendered table widgets after a text-scale change."
@@ -2573,7 +2612,11 @@ When FORCE is non-nil, relayout even when the character width is unchanged."
         ;; at their start, near the original reading position.
         (save-excursion
           (with-silent-modifications
-            (md-render-replace-markup :force t :defer-tables t)
+            (md-render-replace-markup
+             :force t :defer-tables t
+             :inline-renderer
+             (cond (md-mode-pandoc-preview #'md-render-pandoc-inline)
+                   ((eq md-mode-inline-parser 'elisp) #'md-render-elisp-inline)))
             (md-mode--attach-table-widgets))))
       (md-mode--set-rendered-p t)
       (md-mode--scale-heading-fallback-font)
@@ -2630,6 +2673,47 @@ Reset the pending state on every save, including retries after a failure."
     (user-error "Not in rendered view"))
   (md-mode-show-source)
   (md-mode-render))
+
+(defun md-mode--select-inline-parser (parser pandoc)
+  "Render this buffer with PARSER, optionally overridden by PANDOC."
+  (let ((previous md-mode-inline-parser)
+        (override md-mode-pandoc-preview))
+    (setq-local md-mode-inline-parser parser
+                md-mode-pandoc-preview pandoc)
+    (condition-case err
+        (if md-mode--rendered-p (md-mode-refresh-render) (md-mode-render))
+      (error
+       (setq-local md-mode-inline-parser previous
+                   md-mode-pandoc-preview override)
+       (signal (car err) (cdr err)))))
+  (message "Markdown preview uses %s for links and emphasis"
+           (cond (pandoc "Pandoc")
+                 ((eq parser 'elisp) "the Elisp parser")
+                 (t "the native renderer"))))
+
+;;;###autoload
+(defun md-mode-toggle-elisp-preview ()
+  "Toggle the experimental Elisp parser in this buffer.
+From a Pandoc preview, switch directly to Elisp."
+  (interactive)
+  (md-mode--ensure-mode)
+  (md-mode--select-inline-parser
+   (if (or md-mode-pandoc-preview (eq md-mode-inline-parser 'regexp))
+       'elisp
+     'regexp)
+   nil))
+
+;;;###autoload
+(defun md-mode-toggle-pandoc-preview ()
+  "Switch between Pandoc and the selected native parser in this buffer."
+  (interactive)
+  (unless (derived-mode-p 'md-mode)
+    (user-error "Open a Markdown file in md-mode first"))
+  (unless (or md-mode-pandoc-preview
+              (and (executable-find "pandoc") (libxml-available-p)))
+    (user-error "Pandoc previews require Pandoc on PATH and Emacs with libxml2"))
+  (md-mode--select-inline-parser md-mode-inline-parser
+                                 (not md-mode-pandoc-preview)))
 
 ;;;###autoload
 (defun md-mode-toggle-markup ()
