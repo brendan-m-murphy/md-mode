@@ -977,6 +977,49 @@
     (should (looking-at-p "# Next"))
     (should-not (md-mode--inside-fenced-block-p))))
 
+(ert-deftest md-mode-parsed-fence-end-of-buffer ()
+  "Guard the insertion point at the end of an unfinished fence."
+  (dolist (source '("```sh" "~~~\nbody" "- ```\n  body\n" "> ~~~\n> code\n"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp)
+      (goto-char (point-max))
+      (should (md-mode--inside-fenced-block-p))
+      (should (equal (md-mode--fenced-block-bounds)
+                     (cons (point-min) (point-max))))
+      (should-error (md-mode-insert-heading) :type 'user-error)
+      (should (equal (buffer-string) source))))
+  (dolist (source '("~~~\nbody\n~~~" "```\ncode\n```\n" "> ~~~\n> code\noutside"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp)
+      (goto-char (point-max))
+      (should-not (md-mode--inside-fenced-block-p))
+      (should-not (md-mode--fenced-block-bounds)))))
+
+(ert-deftest md-mode-parsed-fence-structural-edits ()
+  "Refresh the implicit closer when a line joins or leaves a container."
+  (dolist (prefix '("> " "  "))
+    (with-temp-buffer
+      (insert (if (equal prefix "> ") "> ~~~\n" "- ~~~\n")
+              prefix "one\ntwo\n" prefix "~~~\n# after\n")
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp)
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (forward-line 2)
+      (let ((start (point)))
+        (dolist (inside '(t nil t))
+          (goto-char start)
+          (if inside (insert prefix) (delete-char (length prefix)))
+          (font-lock-ensure)
+          (should (eq inside (md-mode--inside-fenced-block-p start)))
+          (should (eq inside (and (nth 4 (syntax-ppss (+ start 2))) t)))
+          (should (eq inside (and (md-mode-tests--has-face-p
+                                   "two" 'md-render-source-block) t))))))))
+
 (ert-deftest md-mode-parsed-fence-source-map ()
   "Strip container offsets and invalidate cached nodes after editing."
   (with-temp-buffer

@@ -431,10 +431,14 @@ independent editing mode."
      md-mode--markdown-face-alist)))
 
 (defun md-mode--fence-at (pos)
-  "Return the parsed fence containing POS in the accessible source."
+  "Return the parsed fence containing POS in the accessible source.
+Include the final insertion point only for a fence still open there."
   (cl-find-if (lambda (node)
-                (and (<= (plist-get node :start) pos)
-                     (< pos (plist-get node :end))))
+                (let ((end (plist-get node :end)))
+                  (and (<= (plist-get node :start) pos)
+                       (or (< pos end)
+                           (and (= pos end (point-max))
+                                (not (plist-get node :close)))))))
               (md-parse-block-fences)))
 
 (defun md-mode--inside-fenced-block-p (&optional position)
@@ -1797,6 +1801,15 @@ Applies to both the edit and the rendered view."
   (remove-overlays
    (point-min) (point-max) 'category 'md-mode-table-overflow))
 
+(defun md-mode--invalidate-fence-boundary (begin _end)
+  "Recheck the newline before the line being edited at BEGIN.
+A changed container prefix can add or remove an implicit fence closer
+on that newline, before the start of the edit."
+  (when (eq md-render-block-parser 'elisp)
+    (save-excursion
+      (goto-char begin)
+      (syntax-ppss-flush-cache (max (point-min) (1- (pos-bol)))))))
+
 (defun md-mode--syntax-propertize-extend-region (start end)
   "Extend syntax propertization from START and END to whole lines."
   (cons (save-excursion
@@ -2836,6 +2849,7 @@ From a Pandoc preview, switch directly to Elisp."
       "C-c @" #'md-mode-mark-subtree))
   (add-hook 'syntax-propertize-extend-region-functions
             #'md-mode--syntax-propertize-extend-region nil t)
+  (add-hook 'before-change-functions #'md-mode--invalidate-fence-boundary nil t)
   (add-hook 'after-change-functions #'md-mode--toc-mark-dirty nil t)
   (add-hook 'post-command-hook #'md-mode--toc-refresh-if-dirty nil t)
   (add-hook 'before-save-hook #'md-mode--before-save nil t)
