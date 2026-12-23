@@ -1,0 +1,132 @@
+# Inline compatibility with Pandoc 3.5
+
+Of 254 examples where Pandoc found links or emphasis, **245 matched** in
+both structure and preview properties (96.5%). The Elisp parser also left
+544 of 549 negative examples alone (99.1%). These numbers describe this
+test corpus. They do not estimate how often an entire document will render
+correctly.
+
+## What the comparison checks
+
+The [optional ERT test](md-inline-conformance.el) runs each input in isolation.
+It compares the nesting of links, italics, bold and strikethrough, including
+link destinations, against Pandoc's JSON tree. It ignores image descriptions.
+Separately, it compares the two inline previews at every source character
+for faces, hidden delimiters and link URLs. This second check uses md-mode's
+Pandoc adapter, which interprets HTML source positions. It also verifies that
+neither inline pass changes the underlying text.
+
+The runner uses `gfm+sourcepos+tex_math_dollars-raw_html` throughout. It reuses
+upstream **inputs** with the installed Pandoc as the reference. It never
+executes fixture commands or compares complete HTML. Code, math, tables,
+images and block layout are outside the score. Examples containing those
+features help detect stray inline formatting.
+
+## Results by section
+
+Each row counts whole examples, including those with several links. **Match**
+means Pandoc found at least one relevant node and both checks agreed.
+**Plain** means neither side found any relevant nodes and the properties
+agreed. **Missed** and **Extra** mean only Pandoc or only Elisp found nodes.
+**Changed** means both found nodes but the structure or a URL differed.
+**Props** means only the character-level check differed.
+
+| Section | Match | Plain | Missed | Extra | Changed | Props |
+|---|---:|---:|---:|---:|---:|---:|
+| CommonMark emphasis and strong emphasis | 89 | 43 | 0 | 0 | 0 | 0 |
+| CommonMark links | 69 | 20 | 0 | 1 | 0 | 0 |
+| CommonMark link reference definitions | 17 | 10 | 0 | 0 | 0 | 0 |
+| CommonMark autolinks | 14 | 3 | 1 | 1 | 0 | 0 |
+| CommonMark HTML blocks | 8 | 36 | 0 | 0 | 0 | 0 |
+| CommonMark entities | 3 | 14 | 0 | 0 | 0 | 0 |
+| CommonMark images | 1 | 20 | 0 | 1 | 0 | 0 |
+| Other CommonMark sections | 12 | 289 | 0 | 0 | 0 | 0 |
+| commonmark-hs regressions | 13 | 26 | 0 | 0 | 0 | 1 |
+| Extended autolinks | 10 | 0 | 0 | 0 | 5 | 0 |
+| Strikethrough | 4 | 1 | 1 | 2 | 0 | 0 |
+| Pipe tables | 0 | 14 | 0 | 0 | 0 | 1 |
+| Footnotes | 3 | 3 | 0 | 0 | 0 | 0 |
+| Math and task lists | 0 | 40 | 0 | 0 | 0 | 0 |
+| Pandoc GFM command inputs | 2 | 25 | 0 | 0 | 0 | 0 |
+| **Total** | **245** | **544** | **2** | **5** | **5** | **2** |
+
+## Effect of HTML handling
+
+The number of exact matches rose from 748 to 770 of 803 (93.2% to 95.9%).
+The parser now skips whole raw HTML blocks and protects tags in prose
+while still parsing Markdown between inline tags. This resolved 17 HTML
+block cases, three emphasis cases and two link cases. Of these, 19 removed
+unwanted formatting and three corrected the structure around genuine
+formatting.
+
+The block scanner operates on top-level lines. HTML nested in list items
+or block quotes remains limited by the existing container handling.
+
+## Effect of reference definitions
+
+Exact matches rose from 770 to 783 of 803 (95.9% to 97.5%). All 27
+reference-definition examples agree with Pandoc, including 17 with
+formatting and 10 without. Seven differences in this section and six in
+the links, regression and footnote suites disappeared. No new ones appeared.
+
+The parser accepts wrapped labels, destinations and titles, including an
+explicit empty angle destination. It keeps the first definition of each
+normalized label. It also recognizes definitions in simple block quotes
+and list items, and keeps footnote labels separate. The tests cover sharp
+S matching SS. Full Unicode case folding and nested containers remain
+outside the tested scope.
+
+## Effect of link destination decoding
+
+Exact matches rose from 783 to 789 of 803 (97.5% to 98.3%). Escaped
+parentheses no longer change delimiter nesting. The parser decodes
+punctuation escapes and HTML character references together after finding
+the destination boundaries. This preserves percent escapes and prevents
+a literal ampersand from starting a second decoding pass.
+
+The six resolved differences are CommonMark examples 32, 33, 498, 500
+and 503 plus commonmark-hs regression 26. A separate ERT test compares
+all 2,125 semicolon-terminated [HTML names](https://html.spec.whatwg.org/entities.json)
+against Pandoc in one document. These checks do not affect the 803-example
+score.
+
+## Where to improve
+
+1. **Autolinks.** Extended autolinks differ on FTP, punctuation, brackets
+   and email boundaries. Two more cases involve invalid angle autolinks.
+2. **Strikethrough.** Check punctuation and interacting single and double
+   tildes in extension cases 6–8. Installed Pandoc and newer commonmark-hs
+   expectations can differ, so review these before changing the parser.
+3. **Images.** Two examples expose links inside image descriptions.
+   These include the only remaining difference in the CommonMark links section.
+4. **Source ranges.** The two property-only differences involve an escaped
+   pipe in a table and a title immediately after an angle destination.
+   The Elisp parser requires whitespace before a title as in commonmark-hs
+   regression 36. Pandoc 3.5 accepts the adjacent title.
+
+## Reproduce
+
+The baseline uses Emacs 30.2 with libxml2, TextUI 0.9.0 and Pandoc 3.5 on
+PATH. Place these checkouts alongside md-mode or set `COMMONMARK_HS_DIR`
+and `PANDOC_DIR` to their roots.
+
+- [commonmark-hs at 53c6a80](https://github.com/jgm/commonmark-hs/tree/53c6a80ba8d00ab11d9f7bd7326952ae69f6e652)
+  supplies 652 CommonMark 0.31.2 examples, 40 regressions and 84 extension
+  inputs. IDs use the suite name and one-based example number.
+- [Pandoc 3.5 at 31e4fab](https://github.com/jgm/pandoc/tree/31e4fabbb29d302eb972d25ce4aa10dd26bfbadc/test/command)
+  supplies 27 GFM command inputs. IDs use the file stem and command line number.
+
+From the md-mode checkout, run the optional suite separately from fast tests.
+
+```sh
+emacs -Q --batch -L . -L /path/to/textui \
+  -l test/md-inline-conformance.el \
+  -f ert-run-tests-batch-and-exit
+```
+
+For an exploratory report on other revisions, replace the last line with
+`-f md-inline-conformance-report`. Each difference includes its input,
+the two projected trees and the first differing Emacs character position.
+The ERT test checks the exact list of differing IDs and aggregate counts.
+A fix can therefore fail the baseline check. Review the changed cases,
+then update the baseline and this report together.

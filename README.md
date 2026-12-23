@@ -173,14 +173,29 @@ the source view is restored.
 | g          | Re-render from the current Markdown source  |
 | C-c C-v    | Return to the editable source view           |
 
-#### Experimental Pandoc inline parsing
+#### Experimental inline parsers
 
-With Pandoc on PATH and an Emacs build with libxml2, use
-`M-x md-mode-toggle-pandoc-preview` to try Pandoc's `gfm+sourcepos` reader
-for links and emphasis in the current buffer. Run the command again to
-switch back to the default parser. Tables, blocks, images and math still
-use md-mode's renderer. Returning to the editable view restores the
-original Markdown.
+Use `M-x md-mode-toggle-elisp-preview` to try the source-aware Elisp parser
+in this buffer. Run it again to return to the default regexp renderer.
+To start new buffers with the Elisp parser, set
+`(setq-default md-mode-inline-parser 'elisp)`.
+
+The parser handles nested and wrapped emphasis, double-tilde strikethrough,
+balanced link destinations, multiline reference definitions and common
+autolinks. Inline and reference destinations support escaped punctuation
+and HTML character references. Named references load a bundled Elisp
+table on demand. Markdown inside HTML blocks and tag attributes stays
+literal while text between inline tags can still be styled.
+It hides delimiters with text properties so link and emphasis
+positions still refer to the original Markdown. It uses lightweight block
+boundaries and does not implement the full GFM grammar. For example, it
+treats each quoted line as a separate block.
+
+With Pandoc on PATH and Emacs built with libxml2, use
+`M-x md-mode-toggle-pandoc-preview` to compare against Pandoc's
+`gfm+sourcepos` reader. Run it again to return to the selected native
+parser. Both previews share the same faces and clickable links. Tables,
+blocks, images and math still use md-mode's renderer.
 
 ### Lists and tasks
 
@@ -451,13 +466,25 @@ emacs -Q --batch -L . -L /path/to/textui \
   -f ert-run-tests-batch-and-exit
 ```
 
+The Elisp regression tests run without Pandoc. When Pandoc and libxml2
+are available, the suite also compares faces, hidden markup and link
+destinations character by character on a shared fixture.
+
+For a broader comparison against Pandoc, run the optional
+[upstream inline tests](test/inline-conformance.md). The report separates
+missed formatting, unexpected formatting, link or nesting differences and
+source-position differences.
+
 The renderer is split by concern and built on TextUI:
 
 | File | Owns |
 | --- | --- |
 | `md-render.el` | Entry points: `md-render-replace-markup`, `md-render-convert` |
 | `md-render-core.el` | Faces, options, protected ranges, render context, reconstruction, streaming watermark |
-| `md-render-inline.el` | Emphasis, headings, inline code, links |
+| `md-parse-inline.el` | Pure Elisp parser returning source ranges for links and emphasis |
+| `md-parse-entities.el` | HTML named character references for link destinations |
+| `md-render-inline.el` | Emphasis, headings, inline code, links and source-range styling |
+| `md-render-pandoc.el` | Optional Pandoc reader and source-position conversion |
 | `md-render-block.el` | Rules, callouts, block quotes, source panels, continuation layout |
 | `md-render-media.el` | Images, LaTeX math and diagram previews |
 | `md-render-table.el` | Text-grid tables and the TextUI `md-render-table-widget` |

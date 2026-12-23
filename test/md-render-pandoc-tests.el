@@ -27,6 +27,7 @@
     (insert "**example**\n")
     (md-mode)
     (should-not md-mode-pandoc-preview)
+    (should (eq md-mode-inline-parser 'regexp))
     (cl-letf (((symbol-function 'md-render-pandoc-inline)
                (lambda () (ert-fail "Pandoc called before opt-in"))))
       (md-mode-render)
@@ -35,6 +36,17 @@
 (ert-deftest md-render-pandoc-test-links-and-emphasis ()
   "Keep bracket intervals literal and use position data for actual links."
   (skip-unless (and (executable-find "pandoc") (libxml-available-p)))
+  (md-render-pandoc-tests--links-and-emphasis #'md-mode-toggle-pandoc-preview))
+
+(ert-deftest md-render-elisp-test-links-and-emphasis ()
+  "Check the same preview properties without Pandoc or libxml."
+  (cl-letf (((symbol-function 'md-render-pandoc-inline)
+             (lambda () (ert-fail "Unexpected Pandoc call")))
+            ((symbol-function 'libxml-available-p) #'ignore))
+    (md-render-pandoc-tests--links-and-emphasis #'md-mode-toggle-elisp-preview)))
+
+(defun md-render-pandoc-tests--links-and-emphasis (toggle)
+  "Check inline properties and source restoration with TOGGLE."
   (let ((source (concat "---\ntitle: Example\n---\n\n# Example\n\n"
                         "café\t[[nested] **marked phrase**](guide.md) and [100, 164).\n"
                         "Compare [96, 160) with [a reference][ref].\n\n"
@@ -44,8 +56,10 @@
       (insert source)
       (md-mode)
       (set-buffer-modified-p nil)
-      (md-mode-toggle-pandoc-preview)
-      (should md-mode-pandoc-preview)
+      (funcall toggle)
+      (if (eq toggle #'md-mode-toggle-pandoc-preview)
+          (should md-mode-pandoc-preview)
+        (should (eq md-mode-inline-parser 'elisp)))
       (should-not (buffer-modified-p))
       (let ((open (md-render-pandoc-tests--property-at "[[nested]" 'display))
             (close (md-render-pandoc-tests--property-at "](guide.md)" 'display))
@@ -68,10 +82,276 @@
       (md-mode-show-source)
       (should (equal source (buffer-substring-no-properties (point-min) (point-max))))
       (md-mode-render)
-      (md-mode-toggle-pandoc-preview)
+      (funcall toggle)
       (should-not md-mode-pandoc-preview)
+      (should (eq md-mode-inline-parser 'regexp))
       (md-mode-show-source)
       (should (equal source (buffer-substring-no-properties (point-min) (point-max)))))))
+
+(defun md-render-pandoc-tests--snapshot ()
+  "Return displayed text, inline faces, hidden markup and link destinations."
+  (cons (buffer-substring-no-properties (point-min) (point-max))
+        (cl-loop for pos from (point-min) below (point-max)
+                 collect (list (get-text-property pos 'face)
+                               (get-text-property pos 'display)
+                               (md-render-link-url-at-point pos)))))
+
+(ert-deftest md-render-elisp-test-compare-pandoc ()
+  "Compare both previews character by character and toggle back to Elisp."
+  (skip-unless (and (executable-find "pandoc") (libxml-available-p)))
+  (let ((source
+         (concat "αβé\t[[nested] **marked phrase**](guide.md) and [100, 164).\n\n"
+                 "[manual](docs/a(b).md) [title](docs/(x)/a.md \"title\")\n\n"
+                 "***both*** __bold__ _em_ ~~strike~~ ~single~\n\n"
+                 "foo_bar_baz x*y*z a**b**c \\*plain\\*\n\n"
+                 "a **bold *and em* here** then *a **bold** b*.\n\n"
+                 "**wrap\nhere** and [a reference][ref].\n\n"
+                 "a `**code**` b **ok** and $5 **between prices** $8\n\n"
+                 "[ref][] [REF] [name][ref]\n\n"
+                 "See <https://example.org> and https://example.org/a(b).\n\n"
+                 "text <a@example.com> and a@example.com\n\n"
+                 "[outer [inner](a)](b) and **[hi](url)**\n\n"
+                 "[ref]: notes.md\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (md-mode-toggle-elisp-preview)
+      (let ((elisp (md-render-pandoc-tests--snapshot)))
+        (md-mode-toggle-pandoc-preview)
+        (should md-mode-pandoc-preview)
+        (should (equal (md-render-pandoc-tests--snapshot) elisp))
+        (md-mode-toggle-pandoc-preview)
+        (should-not md-mode-pandoc-preview)
+        (should (eq md-mode-inline-parser 'elisp))
+        (should (equal (md-render-pandoc-tests--snapshot) elisp)))
+      (md-mode-show-source)
+      (should (equal (buffer-string) source)))))
+
+(ert-deftest md-render-elisp-test-source-ranges ()
+  "Keep exact buffer positions inside a narrowed region without styling it."
+  (with-temp-buffer
+    (insert "α\t**See [this](guide.md)**\nignored")
+    (narrow-to-region 3 27)
+    (goto-char 8)
+    (set-buffer-modified-p nil)
+    (should (equal (md-parse-inline)
+                   '((link 9 10 14 25 "guide.md") (strong 3 5 25 27))))
+    (should (= (point) 8))
+    (should-not (buffer-modified-p))
+    (should-not (text-properties-at 10))))
+
+(ert-deftest md-render-elisp-test-links ()
+  "Check explicit destinations, escapes, references and invalid links."
+  (let ((source (concat "[manual](docs/a(b).md \"title\") [escaped](a\\(b\\))\n"
+                        "[https://example.com](foo) [label](<a b>)\n"
+                        "[first][ A  b ] [a b][] [shortcut] [missing][unknown]\n"
+                        "[outer [inner](inside)](outside) [bad](unbalanced(abc)\n\n"
+                        "[a b]: one.md\n[A B]: two.md\n[shortcut]: three.md\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (md-mode-toggle-elisp-preview)
+      (pcase-dolist (`(,text ,url) '(("manual" "docs/a(b).md")
+                                     ("escaped" "a(b)")
+                                     ("https://example.com" "foo")
+                                     ("label" "a b")
+                                     ("first" "one.md") ("a b][]" "one.md")
+                                     ("shortcut" "three.md")
+                                     ("missing" nil) ("outer" nil)
+                                     ("inner" "inside") ("bad" nil)))
+        (ert-info (text)
+          (should (equal (md-render-pandoc-tests--property-at text 'md-render-url)
+                         url))))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-render-elisp-test-destination-escapes ()
+  "Balance only unescaped parentheses and preserve the original source."
+  (let ((source (concat "[one](foo\\(and\\(bar\\)) [two](foo\\)\\:) "
+                        "[three](a(b\\)c)d \"title\") [four](a\\\\) "
+                        "[five](<a\\>b&amp;c>) [six][ref]\n\n"
+                        "[ref]: docs/\\(file&#41;.md\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (set-buffer-modified-p nil)
+      (md-mode-toggle-elisp-preview)
+      (pcase-dolist (`(,label ,target) '(("one" "foo(and(bar)")
+                                         ("two" "foo):")
+                                         ("three" "a(b)c)d")
+                                         ("four" "a\\")
+                                         ("five" "a>b&c")
+                                         ("six" "docs/(file).md")))
+        (ert-info (label)
+          (should (equal target (md-render-pandoc-tests--property-at
+                                 label 'md-render-url)))))
+      (should-not (buffer-modified-p))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-render-elisp-test-destination-entities ()
+  "Decode references once, retaining escaped ampersands and unknown names."
+  (pcase-dolist (`(,raw ,url)
+                 '(("f&ouml;%20b&auml;" "fö%20bä")
+                   ("&lt;&gt;&amp;&apos;&quot;" "<>&'\"")
+                   ("&#33;&#x21;&#X1F680;" "!!🚀")
+                   ("&NotEqualTilde;" "\u2242\u0338")
+                   ("&lpar;foo&rpar;&rpar;" "(foo))")
+                   ("\\&#33;\\&amp;" "&#33;&amp;")
+                   ("\\\\&amp;" "\\&")
+                   ("&amp;amp;&#38;ouml;" "&amp;&ouml;")
+                   ("&#0;&#xD800;&#1114112;" "\uFFFD\uFFFD\uFFFD")
+                   ("&#12345678;&#x1234567;" "&#12345678;&#x1234567;")
+                   ("&aMp;&notanentity;&amp" "&aMp;&notanentity;&amp")
+                   ("x?a=b&c=d" "x?a=b&c=d")
+                   ("\\é\\z" "\\é\\z")))
+    (ert-info (raw)
+      (with-temp-buffer
+        (insert "[direct](" raw ") [reference][r]\n\n[r]: " raw "\n")
+        (should (equal (mapcar (lambda (span) (nth 5 span)) (md-parse-inline))
+                       (list url url)))))))
+
+(ert-deftest md-render-elisp-test-destination-boundaries ()
+  "Keep autolinks literal and reject a missing closing parenthesis."
+  (with-temp-buffer
+    (insert "[broken](a\\)\n\n<https://example.org/?x&amp;y>\n")
+    (let ((spans (md-parse-inline)))
+      (should (= (length spans) 1))
+      (should (equal (nth 5 (car spans)) "https://example.org/?x&amp;y")))))
+
+(ert-deftest md-render-elisp-test-boundaries ()
+  "Keep delimiters inside prose blocks and outside code and math."
+  (with-temp-buffer
+    (insert "**open\n\nclose**\n\n**other\n- item**\n\n"
+            "\\*escaped\\* foo_bar_baz `**code**` $a *b* c$\n\n"
+            "```md\n**fenced**\n[ref]: false\n```\n"
+            "~~~\n[no](url)\n~~~\n\n    [indented](url)\n\n"
+            "[ref] [unfinished](url\n\n**good**\n")
+    (let ((spans (md-parse-inline)))
+      (should (= (length spans) 1))
+      (pcase-let ((`(,kind ,_start ,left ,right ,_end) (car spans)))
+        (should (eq kind 'strong))
+        (should (equal "good" (buffer-substring left right)))))))
+
+(ert-deftest md-render-elisp-test-reference-lines ()
+  "Resolve forward links and skip all lines of a valid definition."
+  (let ((source (concat "[first][mixed case] [empty][] [next] [ẞ] [last][two\nlines]\n\n"
+                        "   [Mixed\n  Case]:\n      <a b>\n"
+                        "   'title with **no style**\n[ignored](url)'\n"
+                        "[empty]: <>\n[next]: guide.md\n  (wrapped title)\n"
+                        "[ss]: alpha\n[two lines]: beta\n[mixed case]: duplicate\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (set-buffer-modified-p nil)
+      (md-mode-toggle-elisp-preview)
+      (pcase-dolist (`(,text ,url) '(("first" "a b") ("empty" "")
+                                     ("next" "guide.md") ("ẞ" "alpha")
+                                     ("last" "beta") ("ignored" nil)))
+        (should (equal (md-render-pandoc-tests--property-at text 'md-render-url)
+                       url)))
+      (should-not (md-render-pandoc-tests--property-at "no style" 'face))
+      (should-not (buffer-modified-p))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-render-elisp-test-reference-boundaries ()
+  "Reject invalid definitions without swallowing later paragraphs."
+  (dolist (definition '("[bad]:\n\nurl" "[bad]: /url 'one\n \ntwo'"
+                        "[bad]: /url \"title\" junk" "[bad]: <url>(title)"
+                        "[bad]:\n> url" "[bad]:\n---" "    [bad]: code"
+                        "[bad]:\n***" "[bad]:\n```\n```" "[bad]:\n<div>"
+                        "[bad]: url 'one\n# heading'"
+                        "paragraph\n[bad]: /url" "[bad]:"
+                        "[ba\n\nd]: /url"))
+    (ert-info (definition)
+      (with-temp-buffer
+        (insert definition "\n\n[bad] [ba d] [valid]\n\n[valid]: ok")
+        (let ((spans (md-parse-inline)))
+          (should (equal (mapcar #'car spans) '(link)))
+          (should (equal (nth 5 (car spans)) "ok")))))))
+
+(ert-deftest md-render-elisp-test-reference-title-fallback ()
+  "Treat a malformed title on the next line as ordinary prose."
+  (with-temp-buffer
+    (insert "[a]: /url\n\"**not a title**\" extra\n\n[a]\n")
+    (let ((spans (md-parse-inline)))
+      (should (equal (mapcar #'car spans) '(strong link)))
+      (should (equal (nth 5 (cadr spans)) "/url")))))
+
+(ert-deftest md-render-elisp-test-reference-containers ()
+  "Share quoted and list definitions globally and keep footnotes separate."
+  (with-temp-buffer
+    (insert "[a] [b] [c] [long label] [^note]\n\n"
+            "> [long\n> label]: /long\n> [a]: /quoted\n> [b]:\n>   /wrapped\n>   \"title\"\n\n"
+            "- [c]: /list\n\n[^note]:/footnote\n")
+    (should (equal (mapcar (lambda (span) (nth 5 span)) (md-parse-inline))
+                   '("/quoted" "/wrapped" "/list" "/long")))))
+
+(ert-deftest md-render-elisp-test-html-blocks ()
+  "Skip raw HTML through its closing line or blank line, then resume."
+  (dolist (block '("   <DIV class=x>\n*raw*\n</div>\n[raw](x)\n\n"
+                   "<widget data-x='>' />\n*raw*\n\n"
+                   "</widget>\n**raw**\n\n"
+                   "<TEXTAREA>\n\n*raw*\n</textarea> *raw*\n"
+                   "<pre>**raw**</pre>\n"
+                   "<script>\n\n[raw](x)\n</SCRIPT>\n"
+                   "<style>\n\n*raw*\n</style>\n"
+                   "<!--\n\n*raw*\n--> [raw](x)\n"
+                   "<?xml\n\n*raw* ?>\n"
+                   "<!DOCTYPE\n\n*raw*>\n"
+                   "<![CDATA[\n\n*raw*]]>\n"))
+    (ert-info (block)
+      (with-temp-buffer
+        (insert block "**after**")
+        (let ((start (1+ (length block))))
+          (should (equal (md-parse-inline)
+                         (list (list 'strong start (+ start 2)
+                                     (+ start 7) (+ start 9))))))))))
+
+(ert-deftest md-render-elisp-test-html-boundaries ()
+  "Keep HTML block contents out of references and respect paragraph starts."
+  (with-temp-buffer
+    (insert "before\n<widget>\n*visible*\n"
+            "<div>\n*raw*\n[id]: hidden.md\n\n"
+            "[no][id]\n\n<pre>\n\n[unclosed](x)")
+    (let ((spans (md-parse-inline)))
+      (should (= (length spans) 1))
+      (pcase-let ((`(,kind ,_ ,left ,right ,_) (car spans)))
+        (should (eq kind 'em))
+        (should (equal (buffer-substring left right) "visible"))))))
+
+(ert-deftest md-render-elisp-test-inline-html ()
+  "Ignore tag attributes while preserving surrounding Markdown and autolinks."
+  (let ((source (concat "Text <a title='> **hidden**' href=\"[skip](url)\">"
+                        "*visible*</a> and <https://example.org>.\n"
+                        "Before [broken <tag data=\"](bad)\"> "
+                        "[real <b>label</b>](good)\n"
+                        "Text <!-- *comment* --> <?pi *body* ?> "
+                        "<![CDATA[**payload**]]> <!D *decl*> **after**\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (md-mode-toggle-elisp-preview)
+      (dolist (text '("hidden" "skip" "broken" "comment" "body" "payload" "decl"))
+        (should-not (md-render-pandoc-tests--property-at text 'face)))
+      (should (eq (md-render-pandoc-tests--property-at "visible" 'face)
+                  'md-render-italic))
+      (should (eq (md-render-pandoc-tests--property-at "after" 'face)
+                  'md-render-bold))
+      (should (equal (md-render-pandoc-tests--property-at "label" 'md-render-url)
+                     "good"))
+      (should (equal (md-render-pandoc-tests--property-at "https" 'md-render-url)
+                     "https://example.org"))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-render-elisp-test-html-incomplete ()
+  "Leave invalid inline tags and incomplete comments in prose."
+  (with-temp-buffer
+    (insert "2 < 3 *yes* <tag a='unclosed **yes** <!-- [ok](url)")
+    (should (equal (sort (mapcar #'car (md-parse-inline)) #'string-lessp)
+                   '(em link strong)))))
 
 (defun md-render-pandoc-tests--table-math-count (file)
   "Count visible math images for FILE in rendered tables."
@@ -94,10 +374,10 @@
                         "| --- |\n"
                         "| $a_1$ |\n"))
         (parsers (if (and (executable-find "pandoc") (libxml-available-p))
-                     '(nil t)
-                   '(nil))))
-    (dolist (pandoc parsers)
-      (ert-info ((if pandoc "Pandoc parser" "Native parser"))
+                     '(regexp elisp pandoc)
+                   '(regexp elisp))))
+    (dolist (parser parsers)
+      (ert-info ((format "%s parser" parser))
         (let ((md-render-cache-directory (make-temp-file "md-table-math-test-" t))
               (md-render--media-jobs (make-hash-table :test #'equal))
               pending)
@@ -117,7 +397,9 @@
                   (insert source)
                   (md-mode)
                   (set-buffer-modified-p nil)
-                  (setq-local md-mode-pandoc-preview pandoc)
+                  (if (eq parser 'pandoc)
+                      (setq-local md-mode-pandoc-preview t)
+                    (setq-local md-mode-inline-parser parser))
                   (md-mode-render)
                   (let ((first (md-render--media-cache-file 'math "$a_1$"))
                         (second (md-render--media-cache-file 'math "$b_2$")))

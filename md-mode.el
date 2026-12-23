@@ -79,6 +79,14 @@ CHAR-TICK and the accessible MIN and MAX positions determine validity.")
   :type 'boolean
   :group 'md)
 
+(defcustom md-mode-inline-parser 'regexp
+  "Select the inline parser for Markdown previews.
+Use `elisp' for source-aware links and emphasis or `regexp' for the
+original renderer.  `md-mode-pandoc-preview' overrides this setting."
+  :type '(choice (const regexp) (const elisp))
+  :group 'md)
+(make-variable-buffer-local 'md-mode-inline-parser)
+
 (defcustom md-mode-pandoc-preview nil
   "Whether to use Pandoc for links and emphasis in the rendered view.
 Requires Pandoc on PATH and Emacs built with libxml2."
@@ -2601,7 +2609,9 @@ With TABLE-START, relayout only that table at its existing width."
           (with-silent-modifications
             (md-render-replace-markup
              :force t :defer-tables t
-             :inline-renderer (and md-mode-pandoc-preview #'md-render-pandoc-inline))
+             :inline-renderer
+             (cond (md-mode-pandoc-preview #'md-render-pandoc-inline)
+                   ((eq md-mode-inline-parser 'elisp) #'md-render-elisp-inline)))
             (md-mode--attach-table-widgets))))
       (md-mode--set-rendered-p t)
       (md-mode--scale-heading-fallback-font)
@@ -2659,23 +2669,46 @@ Reset the pending state on every save, including retries after a failure."
   (md-mode-show-source)
   (md-mode-render))
 
-;;;###autoload
-(defun md-mode-toggle-pandoc-preview ()
-  "Switch between Pandoc and native inline rendering in this buffer."
-  (interactive)
-  (unless (derived-mode-p 'md-mode)
-    (user-error "Open a Markdown file in md-mode first"))
-  (let ((previous md-mode-pandoc-preview))
-    (unless (or previous (and (executable-find "pandoc") (libxml-available-p)))
-      (user-error "Pandoc previews require Pandoc on PATH and Emacs with libxml2"))
-    (setq-local md-mode-pandoc-preview (not previous))
+(defun md-mode--select-inline-parser (parser pandoc)
+  "Render this buffer with PARSER, optionally overridden by PANDOC."
+  (let ((previous md-mode-inline-parser)
+        (override md-mode-pandoc-preview))
+    (setq-local md-mode-inline-parser parser
+                md-mode-pandoc-preview pandoc)
     (condition-case err
         (if md-mode--rendered-p (md-mode-refresh-render) (md-mode-render))
       (error
-       (setq-local md-mode-pandoc-preview previous)
+       (setq-local md-mode-inline-parser previous
+                   md-mode-pandoc-preview override)
        (signal (car err) (cdr err)))))
   (message "Markdown preview uses %s for links and emphasis"
-           (if md-mode-pandoc-preview "Pandoc" "the native renderer")))
+           (cond (pandoc "Pandoc")
+                 ((eq parser 'elisp) "the Elisp parser")
+                 (t "the native renderer"))))
+
+;;;###autoload
+(defun md-mode-toggle-elisp-preview ()
+  "Toggle the experimental Elisp parser in this buffer.
+From a Pandoc preview, switch directly to Elisp."
+  (interactive)
+  (md-mode--ensure-mode)
+  (md-mode--select-inline-parser
+   (if (or md-mode-pandoc-preview (eq md-mode-inline-parser 'regexp))
+       'elisp
+     'regexp)
+   nil))
+
+;;;###autoload
+(defun md-mode-toggle-pandoc-preview ()
+  "Switch between Pandoc and the selected native parser in this buffer."
+  (interactive)
+  (unless (derived-mode-p 'md-mode)
+    (user-error "Open a Markdown file in md-mode first"))
+  (unless (or md-mode-pandoc-preview
+              (and (executable-find "pandoc") (libxml-available-p)))
+    (user-error "Pandoc previews require Pandoc on PATH and Emacs with libxml2"))
+  (md-mode--select-inline-parser md-mode-inline-parser
+                                 (not md-mode-pandoc-preview)))
 
 ;;;###autoload
 (defun md-mode-toggle-markup ()

@@ -240,6 +240,39 @@ with a leading `!', whose label may be empty."
   "Return the URL of the rendered link at POS, or at point."
   (get-text-property (or pos (point)) 'md-render-url))
 
+;;;; Source-preserving preview
+
+(defun md-render--style-span (span)
+  "Apply the faces, hidden markup and link properties for SPAN."
+  (pcase-let ((`(,kind ,begin ,left ,right ,end . ,extra) span))
+    (when (< left right)
+      (when (< begin left)
+        (put-text-property begin left 'display ""))
+      (when (< right end)
+        (put-text-property right end 'display ""))
+      (add-face-text-property
+       left right (pcase kind
+                    ('link 'md-render-link)
+                    ('strong 'md-render-bold)
+                    ('em 'md-render-italic)
+                    ('strike 'md-render-strikethrough))
+       'append)
+      (when (eq kind 'link)
+        (let ((url (car extra)))
+          (add-text-properties left right
+                               (list 'keymap (md-render--link-map url)
+                                     'mouse-face 'highlight 'md-render-url url)))))))
+
+(autoload 'md-parse-inline "md-parse-inline")
+
+(defun md-render-elisp-inline ()
+  "Style links and emphasis in the accessible source using Elisp."
+  (let ((spans (md-parse-inline)))
+    (with-silent-modifications
+      (remove-text-properties (point-min) (point-max)
+                              '(face nil font-lock-face nil keymap nil mouse-face nil))
+      (mapc #'md-render--style-span spans))))
+
 ;;;; Opening links
 
 (defun md-render--parse-local-link (url)

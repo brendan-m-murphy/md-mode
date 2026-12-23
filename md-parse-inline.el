@@ -1,0 +1,525 @@
+;;; md-parse-inline.el --- Parse Markdown inline source ranges -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; A subset of CommonMark with GFM strikethrough and autolinks.
+;; See https://spec.commonmark.org/0.31.2/#phase-2-inline-structure.
+;; Collect definitions before scanning paragraphs.  Resolve delimiters in
+;; successful link labels separately so emphasis cannot cross their edges.
+;; All positions refer to the original buffer, even across soft breaks.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'rx)
+(require 'subr-x)
+
+;;;; Links
+
+(defconst md-parse-inline--label
+  (rx "[" (group (** 0 999 (or (seq "\\" anything) (not (any "[]\\"))))) "]")
+  "Match a reference label and capture its contents.")
+
+(defun md-parse-inline--key (label)
+  "Return a whitespace-normalized, caseless key for a valid LABEL."
+  (when (and (<= (length label) 999)
+             (not (string-match-p "\n[ \t]*\n" label)))
+    (let ((key (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " label))))
+      ;; Lowercase first so both forms of sharp S expand to SS.
+      (unless (string-empty-p key)
+        (upcase (downcase key))))))
+
+(defvar md-parse-entities-table)
+
+(defconst md-parse-inline--destination-escape
+  (rx (or (seq "\\" (any "!-/" ":-@" "[-`" "{-~"))
+          (seq "&" (or (seq "#" (** 1 7 (any "0-9")))
+                       (seq "#" (any "xX") (** 1 6 (any "0-9A-Fa-f")))
+                       (seq (any "A-Za-z") (** 0 30 (any "A-Za-z0-9"))))
+               ";")))
+  "Match one escaped ASCII punctuation character or HTML reference.")
+
+(defun md-parse-inline--decode-escape (token)
+  "Decode one destination TOKEN, preserving unknown named references."
+  (cond
+   ((eq (aref token 0) ?\\) (substring token 1))
+   ((eq (aref token 1) ?#)
+    (let* ((hex (memq (aref token 2) '(?x ?X)))
+           (code (string-to-number (substring token (if hex 3 2) -1)
+                                   (if hex 16 10))))
+      (if (or (zerop code) (> code #x10ffff) (<= #xd800 code #xdfff))
+          "\uFFFD"
+        (string code))))
+   (t
+    (require 'md-parse-entities)
+    (gethash token md-parse-entities-table token))))
+
+(defun md-parse-inline--destination ()
+  "Read a link destination at point and advance over it on success."
+  (let ((start (point)))
+    (cond
+     ((looking-at (rx "<" (group (* (or (seq "\\" nonl)
+                                        (not (any "<>\n\\"))))) ">"))
+      (goto-char (match-end 0))
+      (match-string-no-properties 1))
+     ((not (eq (char-after) ?<))
+      (let ((depth 0))
+        (catch 'end
+          (while (not (eobp))
+            ;; A backslash must stop the scan before any escaped paren.
+            (skip-chars-forward "^ \t\n\r()\\\\")
+            (pcase (char-after)
+              (?\\ (forward-char)
+                   (when (memq (char-after) '(?\\ ?\( ?\))) (forward-char)))
+              (?\( (cl-incf depth) (forward-char))
+              (?\) (if (zerop depth) (throw 'end nil)
+                     (cl-decf depth) (forward-char)))
+              (_ (throw 'end nil)))))
+        (when (zerop depth)
+          (buffer-substring-no-properties start (point))))))))
+
+(defconst md-parse-inline--title
+  (rx-let ((escaped (seq "\\" anything)))
+    (rx (or (seq "\"" (* (or escaped (not (any "\"\\")))) "\"")
+            (seq "'" (* (or escaped (not (any "'\\")))) "'")
+            (seq "(" (* (or escaped (not (any "()\\")))) ")"))))
+  "Match a quoted or parenthesized link title, including escaped punctuation.")
+
+(defun md-parse-inline--continue (quoted)
+  "Advance past one line break and indentation, if present.
+Allow a block quote prefix on a continuation of a QUOTED definition."
+  (when (eq (char-after) ?\n)
+    (forward-char)
+    (when (and quoted (looking-at (rx (** 0 3 " ") ">")))
+      (goto-char (match-end 0)))
+    (skip-chars-forward " \t")
+    t))
+
+(defun md-parse-inline--title-end (definition)
+  "Return the position after a valid title and its trailing space.
+For a DEFINITION require the title to end the line."
+  (save-excursion
+    (when (looking-at md-parse-inline--title)
+      (let ((end (match-end 0)))
+        (unless (re-search-forward "\n[ \t]*\n" end t)
+          (goto-char end)
+          (skip-chars-forward (if definition " \t" " \t\n"))
+          (when (if definition (eolp) (eq (char-after) ?\)))
+            (point)))))))
+
+(defun md-parse-inline--target (definition &optional quoted)
+  "Read a destination and optional title for a DEFINITION or inline link.
+When QUOTED, accept the block quote marker on continuation lines."
+  (skip-chars-forward " \t")
+  (md-parse-inline--continue quoted)
+  (when-let* ((start (point))
+              (url (md-parse-inline--destination))
+              ;; An explicit <> consumes input even though its URL is empty.
+              ((or (not definition) (> (point) start))))
+    (let* ((space (skip-chars-forward " \t"))
+           (fallback (and definition (eolp) (point)))
+           (newline (md-parse-inline--continue quoted))
+           (end (or (and (not definition) (eq (char-after) ?\)) (point))
+                    (and (or newline (> space 0))
+                         (md-parse-inline--title-end definition))
+                    fallback)))
+      ;; An invalid title on its own line belongs to the next paragraph.
+      (when end
+        (goto-char end)
+        ;; Decode after balancing delimiters.  A single pass keeps escaped
+        ;; ampersands literal and never rescans the result of an entity.
+        (let ((case-fold-search nil))
+          (replace-regexp-in-string md-parse-inline--destination-escape
+                                    #'md-parse-inline--decode-escape url t t))))))
+
+(defun md-parse-inline--link (start references)
+  "Return (URL . END) for a label at START using REFERENCES.
+Point follows the closing bracket."
+  (save-excursion
+    (or (when (eq (char-after) ?\()
+          (save-excursion
+            (forward-char)
+            (when-let* ((url (md-parse-inline--target nil)))
+              (cons url (1+ (point))))))
+        (unless (zerop (hash-table-count references))
+          (let ((close (1- (point))) label)
+            (when (looking-at md-parse-inline--label)
+              (setq label (match-string-no-properties 1))
+              (goto-char (match-end 0)))
+            (when (and (or (null label) (string-empty-p label))
+                       (<= (- close start) 1000))
+              (setq label (buffer-substring-no-properties (1+ start) close)))
+            (when-let* ((key (and label (md-parse-inline--key label)))
+                        (url (gethash key references)))
+              (cons url (point))))))))
+
+;;;; Emphasis
+
+(cl-defstruct md-parse-inline--run
+  char start end length open close)
+
+(defun md-parse-inline--class (char)
+  "Classify CHAR at a delimiter boundary, treating missing text as space."
+  (cond
+   ((memq char '(nil ?\s ?\t ?\n ?\r ?\f)) 'space)
+   ((< char 128)
+    (unless (or (<= ?a char ?z) (<= ?A char ?Z) (<= ?0 char ?9)) 'punct))
+   (t (pcase (get-char-code-property char 'general-category)
+        ('Zs 'space)
+        ((or 'Pc 'Pd 'Pe 'Pf 'Pi 'Po 'Ps 'Sc 'Sk 'Sm 'So) 'punct)))))
+
+(defun md-parse-inline--delimiter (start)
+  "Read the run beginning at START and compute its flanking rules."
+  (let ((char (char-after start)))
+    (skip-chars-forward (char-to-string char))
+    (let* ((before (md-parse-inline--class (char-before start)))
+           (after (md-parse-inline--class (char-after)))
+           (left (and (not (eq after 'space)) (or (null after) before)))
+           (right (and (not (eq before 'space)) (or (null before) after)))
+           (size (- (point) start)))
+      (unless (and (eq char ?~) (/= size 2))
+        (make-md-parse-inline--run
+         :char char :start start :end (point) :length size
+         :open (and left (or (not (eq char ?_)) (not right) (eq before 'punct)))
+         :close (and right (or (not (eq char ?_)) (not left) (eq after 'punct))))))))
+
+(defun md-parse-inline--match-p (open close)
+  "Check whether OPEN and CLOSE can pair, including the rule of three."
+  (let ((a (md-parse-inline--run-length open))
+        (b (md-parse-inline--run-length close))
+        (char (md-parse-inline--run-char open)))
+    (and (eq char (md-parse-inline--run-char close))
+         (if (eq char ?~) (= a b)
+           (not (and (or (md-parse-inline--run-close open)
+                         (md-parse-inline--run-open close))
+                     (zerop (% (+ a b) 3))
+                     (not (zerop (% a 3)))))))))
+
+(defun md-parse-inline--emphasis (delimiters)
+  "Return spans in reverse completion order from DELIMITERS."
+  (when delimiters
+    (let ((floors (make-hash-table :test #'equal))
+          stack spans)
+      (dolist (run delimiters)
+        (let ((left (md-parse-inline--run-start run))
+              (end (md-parse-inline--run-end run))
+              (char (md-parse-inline--run-char run)))
+          (when (md-parse-inline--run-close run)
+            ;; A failed search rules out older openers for all later closers
+            ;; with the same flanking and length-modulo-three constraints.
+            (let* ((key (list char (and (md-parse-inline--run-open run) t)
+                              (% (md-parse-inline--run-length run) 3)))
+                   (floor (gethash key floors (point-min)))
+                   (candidates stack))
+              (while (and candidates (< left end)
+                          (>= (md-parse-inline--run-start (car candidates)) floor))
+                (let ((open (car candidates)))
+                  (if (not (md-parse-inline--match-p open run))
+                      (pop candidates)
+                    (let* ((begin (md-parse-inline--run-start open))
+                           (inner (md-parse-inline--run-end open))
+                           (width (min 2 (- inner begin) (- end left)))
+                           (kind (cond ((eq char ?~) 'strike)
+                                       ((= width 2) 'strong)
+                                       (t 'em))))
+                      (push (list kind (- inner width) inner left (+ left width))
+                            spans)
+                      (cl-incf left width)
+                      (cl-decf (md-parse-inline--run-end open) width)
+                      ;; Discard intervening openers to prevent crossing spans.
+                      (when (= (- inner width) begin) (pop candidates))
+                      (setq stack candidates)))))
+              (when (< left end) (puthash key left floors))))
+          (when (and (< left end) (md-parse-inline--run-open run))
+            (setf (md-parse-inline--run-start run) left)
+            (push run stack))))
+      spans)))
+
+;;;; Raw HTML
+
+;; CommonMark sections 4.6 and 6.6.  Tags in prose protect just the tag,
+;; including any quoted '>' characters.  A block protects whole lines.
+(defconst md-parse-inline--html-tag
+  (rx-let ((name (seq (any "a-zA-Z") (* (any "a-zA-Z0-9-"))))
+           (ws (any " \t\n\r"))
+           (attribute (seq (any "a-zA-Z_:") (* (any "a-zA-Z0-9_.:-"))))
+           (value (or (seq "\"" (* (not (any "\""))) "\"")
+                      (seq "'" (* (not (any "'"))) "'")
+                      (+ (not (any " \t\n\r\"'=<>`"))))))
+    (rx "<" (or (seq "/" name (* ws))
+                (seq name
+                     (* (+ ws) attribute (opt (* ws) "=" (* ws) value))
+                     (* ws) (opt "/")))
+        ">"))
+  "Match a complete HTML opening or closing tag.")
+
+(defconst md-parse-inline--html-block-tag
+  (rx "<" (opt "/")
+      (or "address" "article" "aside" "base" "basefont" "blockquote" "body"
+          "caption" "center" "col" "colgroup" "dd" "details" "dialog" "dir"
+          "div" "dl" "dt" "fieldset" "figcaption" "figure" "footer" "form"
+          "frame" "frameset" "h1" "h2" "h3" "h4" "h5" "h6" "head" "header"
+          "hr" "html" "iframe" "legend" "li" "link" "main" "menu" "menuitem"
+          "nav" "noframes" "ol" "optgroup" "option" "p" "param" "search"
+          "section" "summary" "table" "tbody" "td" "tfoot" "th" "thead"
+          "title" "tr" "track" "ul")
+      (or blank ">" "/>" line-end))
+  "Match the start of a type 6 block, even if its tag is incomplete.")
+
+(defun md-parse-inline--html-terminator ()
+  "Return the closing regexp for special HTML markup at point."
+  (let ((case-fold-search nil))
+    (cond
+     ((looking-at-p "<!--") "-->")
+     ((looking-at-p (rx "<?")) (rx "?>"))
+     ((looking-at-p "<![a-zA-Z]") ">")
+     ((looking-at-p (rx "<![CDATA[")) (rx "]]>")))))
+
+(defun md-parse-inline--html-block (paragraph)
+  "Return the end regexp for an HTML block starting on this line.
+A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
+  (save-excursion
+    (when (looking-at (rx (** 0 3 " ") "<"))
+      (goto-char (1- (match-end 0)))
+      (cond
+       ((looking-at-p (rx "<" (or "pre" "script" "style" "textarea")
+                          (or blank ">" line-end)))
+        (rx "</" (or "pre" "script" "style" "textarea") ">"))
+       ((md-parse-inline--html-terminator))
+       ((or (looking-at-p md-parse-inline--html-block-tag)
+            (and (null paragraph)
+                 (save-restriction
+                   (narrow-to-region (point) (pos-eol))
+                   (and (looking-at md-parse-inline--html-tag)
+                        (goto-char (match-end 0))
+                        (looking-at-p "[ \t]*$")))))
+        "^[ \t]*$")))))
+
+(defun md-parse-inline--html-end (start)
+  "Return the end of a complete inline HTML construct at START."
+  (save-excursion
+    (goto-char start)
+    (cond
+     ((looking-at md-parse-inline--html-tag) (match-end 0))
+     (t (when-let* ((end (md-parse-inline--html-terminator)))
+          (re-search-forward end nil t))))))
+
+;;;; Inline scanning
+
+(defconst md-parse-inline--token
+  (rx (or (any "\\*_~[]$@<`")
+          "![" (seq (or "http://" "https://" "www.") (any alnum))))
+  "Match the start of a possible inline construct.")
+
+(defun md-parse-inline--autolink (start)
+  "Return an autolink span at START and advance past it on success."
+  (goto-char start)
+  (cond
+   ((looking-at (rx "<" (group (or (seq alpha (+ (any alnum "+.-")) ":"
+                                        (* (not (any "<> \t\n"))))
+                                   (seq (+ (any alnum "._%+-")) "@"
+                                        (+ (any alnum ".-"))))) ">"))
+    (let ((url (match-string-no-properties 1)))
+      (goto-char (match-end 0))
+      (list 'link start (1+ start) (1- (point)) (point)
+            (if (string-search ":" url) url (concat "mailto:" url)))))
+   ((eq (char-after) ?@)
+    (skip-chars-backward "a-zA-Z0-9._%+-")
+    (let ((begin (point)))
+      (if (and (< begin start)
+               (looking-at (rx (+ (any alnum "._%+-")) "@"
+                               (+ (any alnum "-"))
+                               (+ (seq "." (+ (any alnum "-")))))))
+          (let ((url (concat "mailto:" (match-string-no-properties 0))))
+            (goto-char (match-end 0))
+            (list 'link begin begin (point) (point) url))
+        (goto-char (1+ start))
+        nil)))
+   ((and (memq (char-before) '(nil ?\s ?\t ?\n ?\( ?* ?_ ?~))
+         (looking-at (rx (or "http://" "https://" "www.")
+                         (+ (not (any " \t\n<>"))))))
+    (let ((limit (match-end 0)) (depth 0))
+      (while (and (< (point) limit) (>= depth 0))
+        (skip-chars-forward "^()" limit)
+        (when (< (point) limit)
+          (cl-incf depth (if (eq (char-after) ?\() 1 -1))
+          (when (>= depth 0) (forward-char))))
+      (skip-chars-backward ".,:;!?*_~" start)
+      (let ((url (buffer-substring-no-properties start (point))))
+        (list 'link start start (point) (point)
+              (if (string-prefix-p "www." url t) (concat "http://" url) url)))))
+   (t (forward-char) nil)))
+
+(defun md-parse-inline--skip-math (start)
+  "Skip a dollar math span at START, leaving prices in prose."
+  (when (eq (char-after) ?$) (forward-char))
+  (let ((marker (buffer-substring-no-properties start (point))))
+    (unless (looking-at-p "[ \t\n]")
+      (when-let* ((end (save-excursion
+                         (when (search-forward marker nil t)
+                           (let ((close (- (point) (length marker))))
+                             (and (> close (+ start (length marker)))
+                                  (not (memq (char-before close)
+                                             '(?\\ ?\s ?\t ?\n)))
+                                  (not (looking-at-p "[0-9]"))
+                                  (point)))))))
+        (goto-char end)))))
+
+(defun md-parse-inline--paragraph (references)
+  "Parse one narrowed paragraph with REFERENCES and return inline spans."
+  (goto-char (point-min))
+  (let (brackets runs spans last-link)
+    (while (re-search-forward md-parse-inline--token nil t)
+      (let ((start (match-beginning 0)))
+        (pcase (char-after start)
+          (?\\ (when (looking-at-p "[[:punct:]]") (forward-char)))
+          (?`
+           (skip-chars-forward "`")
+           (let ((width (- (point) start)) (resume (point)))
+             (unless (cl-loop while (re-search-forward "`+" nil t)
+                              thereis (= width (- (point) (match-beginning 0))))
+               (goto-char resume))))
+          (?$ (md-parse-inline--skip-math start))
+          ((or ?* ?_ ?~)
+           (when-let* ((run (md-parse-inline--delimiter start)))
+             (push run runs)))
+          ((or ?\[ ?!)
+           (push (list (1- (point)) runs (eq (char-after start) ?!)) brackets))
+          (?\]
+           (when brackets
+             (pcase-let ((`(,open ,bottom ,image) (pop brackets)))
+               (when-let* (((or image (null last-link) (> open last-link)))
+                           (target (md-parse-inline--link open references)))
+                 (let (label)
+                   (while (not (eq runs bottom)) (push (pop runs) label))
+                   (unless image
+                     (setq spans (nconc (md-parse-inline--emphasis label) spans)
+                           last-link open)
+                     (push (list 'link open (1+ open) start (cdr target)
+                                 (car target)) spans))
+                   (goto-char (cdr target)))))))
+          (_ (if-let* ((end (and (eq (char-after start) ?<)
+                                 (md-parse-inline--html-end start))))
+                 (goto-char end)
+               (when-let* ((link (md-parse-inline--autolink start)))
+                 (setq last-link start)
+                 (push link spans)))))))
+    (nreverse (nconc (md-parse-inline--emphasis (nreverse runs)) spans))))
+
+;;;; Paragraph boundaries and reference definitions
+
+(defconst md-parse-inline--definition
+  (concat (rx (** 0 3 " ")
+              (opt (group (or ">" (seq (or (any "*+-") (seq (+ digit) (any ".)")))
+                                       blank)))
+                   (** 0 3 " ")))
+          md-parse-inline--label ":")
+  "Match an optional container marker and a reference definition label.")
+
+(defun md-parse-inline--definition-block-p (start end quoted)
+  "Return non-nil if START to END stays in one paragraph.
+Allow continuation markers in a QUOTED definition."
+  (save-excursion
+    (goto-char start)
+    (cl-loop while (search-forward "\n" end t)
+             do (when (and quoted (looking-at (rx (** 0 3 " ") ">" (opt blank))))
+                  (goto-char (match-end 0)))
+             never
+             (or (looking-at-p "[ \t]*$")
+                 (md-parse-inline--html-block t)
+                 (looking-at-p
+                  (rx (** 0 3 " ")
+                      (or ">" (>= 3 "`") (>= 3 "~")
+                          (seq (or (** 1 6 "#") (any "*+-") "1." "1)") blank)
+                          (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
+                               (* blank) line-end))))))))
+
+(defun md-parse-inline--read-definition (references paragraph)
+  "Record a definition at point in REFERENCES and return its final line end.
+Only a new container may interrupt an open PARAGRAPH."
+  (save-excursion
+    (when (looking-at md-parse-inline--definition)
+      (let* ((start (point))
+             (container (match-string-no-properties 1))
+             (quoted (equal container ">"))
+             (label (match-string-no-properties 2)))
+        (goto-char (match-end 0))
+        (when quoted
+          (setq label (replace-regexp-in-string
+                       (rx "\n" (** 0 3 " ") ">") "\n" label)))
+        (when-let* (((or (not paragraph) container))
+                    ;; Single-line footnote definitions belong to GFM.
+                    ((not (string-match-p (rx string-start "^" (+ nonl) string-end)
+                                          label)))
+                    (key (md-parse-inline--key label))
+                    (url (md-parse-inline--target t quoted))
+                    ((md-parse-inline--definition-block-p start (point) quoted)))
+          (unless (gethash key references)
+            (puthash key url references))
+          (point))))))
+
+(defun md-parse-inline--blocks (references)
+  "Collect REFERENCES and return prose ranges, excluding code and HTML."
+  (goto-char (point-min))
+  (let (start blocks terminator definition-end)
+    (cl-labels ((flush ()
+                  (when start
+                    (push (cons start (point)) blocks)
+                    (setq start nil))))
+      (while (not (eobp))
+        (cond
+         ((looking-at (rx (* blank) (group (or (>= 3 "`") (>= 3 "~")))))
+          (flush)
+          (let ((fence (match-string-no-properties 1)))
+            (forward-line)
+            (unless (re-search-forward
+                     (concat "^[ \t]*" fence (substring fence -1) "*[ \t]*$")
+                     nil t)
+              (goto-char (point-max)))))
+         ((or (looking-at-p "[ \t]*$")
+              (and (null start) (looking-at-p "    \\|\t")))
+          (flush))
+         ((setq terminator (md-parse-inline--html-block start))
+          (flush)
+          (unless (re-search-forward terminator nil t)
+            (goto-char (point-max))))
+         ((setq definition-end (md-parse-inline--read-definition references start))
+          (flush)
+          (goto-char definition-end))
+         ((looking-at-p
+           (rx (* blank)
+               (or (seq (** 1 6 "#") blank) (any ">|")
+                   (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
+                        (* blank) line-end))))
+          (flush)
+          (push (cons (point) (pos-eol)) blocks))
+         (t
+          (when (looking-at-p (rx (* blank)
+                                  (or (any "*+-") (seq (+ digit) (any ".)")))
+                                  blank))
+            (flush))
+          (unless start (setq start (point)))))
+        (forward-line))
+      (flush))
+    (nreverse blocks)))
+
+(defun md-parse-inline ()
+  "Parse inline Markdown in the accessible buffer without changing it.
+Return spans (KIND BEGIN LEFT RIGHT END [URL]).  BEGIN and END bound
+the markup, LEFT and RIGHT bound the content.  All ranges use exclusive
+end positions.  KIND is one of em, strong, strike or link.  Nested
+spans precede their parents.  Only links include a URL."
+  (save-excursion
+    (save-match-data
+      (let* ((case-fold-search t)
+             (references (make-hash-table :test #'equal))
+             (blocks (md-parse-inline--blocks references)))
+        (cl-loop for (start . end) in blocks
+                 append (save-restriction
+                          (narrow-to-region start end)
+                          (md-parse-inline--paragraph references)))))))
+
+(provide 'md-parse-inline)
+;;; md-parse-inline.el ends here

@@ -28,10 +28,9 @@
 
 (require 'cl-lib)
 (require 'dom)
+(require 'md-render-inline)
 (require 'rx)
 (require 'subr-x)
-
-(declare-function md-render--link-map "md-render-inline" (url))
 
 (defun md-render-pandoc-document (source reader)
   "Parse SOURCE with Pandoc READER and return the HTML document tree."
@@ -93,17 +92,10 @@
                      (string-to-number (match-string 4 last)) starts))))
       (when (and begin end (< begin end)) (cons begin end)))))
 
-(defun md-render-pandoc--hide (begin end)
-  "Hide markup from BEGIN to END and keep its source positions intact."
-  (when (< begin end)
-    (put-text-property begin end 'display "")))
-
 (defun md-render-pandoc--emphasis (tag bounds content)
   "Style Pandoc emphasis TAG with BOUNDS and child CONTENT bounds."
   (when (and bounds content)
-    (let ((face (alist-get tag '((strong . md-render-bold) (em . md-render-italic)
-                                 (del . md-render-strikethrough))))
-          (delimiters (alist-get tag '((strong "**" "__") (em "*" "_") (del "~~" "~"))))
+    (let ((delimiters (alist-get tag '((strong "**" "__") (em "*" "_") (del "~~" "~"))))
           (left (car content))
           (right (cdr content)))
       (catch 'styled
@@ -114,9 +106,8 @@
             (when (and (= begin (car bounds)) (<= end (point-max))
                        (equal delimiter (buffer-substring-no-properties begin left))
                        (equal delimiter (buffer-substring-no-properties right end)))
-              (md-render-pandoc--hide begin left)
-              (md-render-pandoc--hide right end)
-              (add-face-text-property left right face 'append)
+              (md-render--style-span
+               (list (if (eq tag 'del) 'strike tag) begin left right end))
               (throw 'styled (cons begin end)))))))))
 
 (defun md-render-pandoc--link (bounds content url)
@@ -140,12 +131,7 @@
        ((member url (list visible (concat "http://" visible) (concat "mailto:" visible)))
         (setq left begin right end)))
       (when (and left right (< left right))
-        (md-render-pandoc--hide begin left)
-        (md-render-pandoc--hide right end)
-        (add-face-text-property left right 'md-render-link 'append)
-        (add-text-properties left right
-                             (list 'keymap (md-render--link-map url)
-                                   'mouse-face 'highlight 'md-render-url url))
+        (md-render--style-span (list 'link begin left right end url))
         bounds))))
 
 (defun md-render-pandoc--style (node starts)
