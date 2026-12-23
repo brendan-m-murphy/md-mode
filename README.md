@@ -181,11 +181,12 @@ To start new buffers with the Elisp parser, set
 `(setq-default md-mode-inline-parser 'elisp)`.
 
 The parser handles nested and wrapped emphasis, double-tilde strikethrough,
-balanced link destinations, multiline reference definitions and common
-autolinks. Inline and reference destinations support escaped punctuation
-and HTML character references. Named references load a bundled Elisp
-table on demand. Markdown inside HTML blocks and tag attributes stays
-literal while text between inline tags can still be styled.
+balanced link destinations and multiline reference definitions. It
+recognizes links in angle brackets, bare HTTP, HTTPS, FTP and `www.` URLs,
+and email addresses. Inline and reference destinations support escaped
+punctuation and HTML character references. Named references load a bundled
+Elisp table on demand. Markdown inside HTML blocks and tag attributes
+stays literal while text between inline tags can still be styled.
 It hides delimiters with text properties so link and emphasis
 positions still refer to the original Markdown. It uses lightweight block
 boundaries and does not implement the full GFM grammar. For example, it

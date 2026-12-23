@@ -1,8 +1,8 @@
 # Inline compatibility with Pandoc 3.5
 
-Of 254 examples where Pandoc found links or emphasis, **245 matched** in
-both structure and preview properties (96.5%). The Elisp parser also left
-544 of 549 negative examples alone (99.1%). These numbers describe this
+Of 254 examples where Pandoc found links or emphasis, **251 matched** in
+both structure and preview properties (98.8%). The Elisp parser also left
+545 of 549 negative examples alone (99.3%). These numbers describe this
 test corpus. They do not estimate how often an entire document will render
 correctly.
 
@@ -36,19 +36,19 @@ agreed. **Missed** and **Extra** mean only Pandoc or only Elisp found nodes.
 | CommonMark emphasis and strong emphasis | 89 | 43 | 0 | 0 | 0 | 0 |
 | CommonMark links | 69 | 20 | 0 | 1 | 0 | 0 |
 | CommonMark link reference definitions | 17 | 10 | 0 | 0 | 0 | 0 |
-| CommonMark autolinks | 14 | 3 | 1 | 1 | 0 | 0 |
+| CommonMark autolinks | 15 | 4 | 0 | 0 | 0 | 0 |
 | CommonMark HTML blocks | 8 | 36 | 0 | 0 | 0 | 0 |
 | CommonMark entities | 3 | 14 | 0 | 0 | 0 | 0 |
 | CommonMark images | 1 | 20 | 0 | 1 | 0 | 0 |
 | Other CommonMark sections | 12 | 289 | 0 | 0 | 0 | 0 |
 | commonmark-hs regressions | 13 | 26 | 0 | 0 | 0 | 1 |
-| Extended autolinks | 10 | 0 | 0 | 0 | 5 | 0 |
+| Extended autolinks | 15 | 0 | 0 | 0 | 0 | 0 |
 | Strikethrough | 4 | 1 | 1 | 2 | 0 | 0 |
 | Pipe tables | 0 | 14 | 0 | 0 | 0 | 1 |
 | Footnotes | 3 | 3 | 0 | 0 | 0 | 0 |
 | Math and task lists | 0 | 40 | 0 | 0 | 0 | 0 |
 | Pandoc GFM command inputs | 2 | 25 | 0 | 0 | 0 | 0 |
-| **Total** | **245** | **544** | **2** | **5** | **5** | **2** |
+| **Total** | **251** | **545** | **1** | **4** | **0** | **2** |
 
 ## Effect of HTML handling
 
@@ -90,16 +90,30 @@ all 2,125 semicolon-terminated [HTML names](https://html.spec.whatwg.org/entitie
 against Pandoc in one document. These checks do not affect the 803-example
 score.
 
+## Effect of autolink handling
+
+Exact matches rose from 789 to 796 of 803 (98.3% to 99.1%). All 19
+CommonMark autolink examples and all 15 extension examples now agree
+with Pandoc 3.5. The fixes covered CommonMark examples 602 and 606 and
+extension examples 2, 6, 8, 10 and 13. Six gained the expected links or
+destinations. One stopped linking part of an escaped email address.
+
+Pandoc 3.5 accepts a bare URL after punctuation such as a colon or hyphen
+and can include an unmatched closing square bracket in the path. The
+newer commonmark-hs fixtures expect different results in these cases.
+The comparison uses Pandoc 3.5 on the fixture inputs. Outside the corpus,
+md-mode preserves explicit destinations such as `[www.example.org](notes.md)`
+even when Pandoc 3.5 takes the whole string after the opening bracket
+as a bare URL.
+
 ## Where to improve
 
-1. **Autolinks.** Extended autolinks differ on FTP, punctuation, brackets
-   and email boundaries. Two more cases involve invalid angle autolinks.
-2. **Strikethrough.** Check punctuation and interacting single and double
+1. **Strikethrough.** Check punctuation and interacting single and double
    tildes in extension cases 6–8. Installed Pandoc and newer commonmark-hs
    expectations can differ, so review these before changing the parser.
-3. **Images.** Two examples expose links inside image descriptions.
+2. **Images.** Two examples expose links inside image descriptions.
    These include the only remaining difference in the CommonMark links section.
-4. **Source ranges.** The two property-only differences involve an escaped
+3. **Source ranges.** The two property-only differences involve an escaped
    pipe in a table and a title immediately after an angle destination.
    The Elisp parser requires whitespace before a title as in commonmark-hs
    regression 36. Pandoc 3.5 accepts the adjacent title.

@@ -110,6 +110,8 @@
                  "[ref][] [REF] [name][ref]\n\n"
                  "See <https://example.org> and https://example.org/a(b).\n\n"
                  "text <a@example.com> and a@example.com\n\n"
+                 "see:ftp://a.b/a(x). [www.x.y/a] and www.x.y/b&hl;!\n\n"
+                 "<https://a.b/c d> <foo\\+@a.b> a_b@a.b_ x@a.b@c.d\n\n"
                  "[outer [inner](a)](b) and **[hi](url)**\n\n"
                  "[ref]: notes.md\n")))
     (with-temp-buffer
@@ -218,6 +220,59 @@
     (let ((spans (md-parse-inline)))
       (should (= (length spans) 1))
       (should (equal (nth 5 (car spans)) "https://example.org/?x&amp;y")))))
+
+(ert-deftest md-render-elisp-test-autolink-ranges ()
+  "Check the exact clickable range around punctuation and partial angles."
+  (pcase-dolist
+      (`(,prefix ,text ,suffix ,url)
+       '(("see:" "http://one.test" "!" "http://one.test")
+         ("a-" "www.two.test" "." "http://www.two.test")
+         ("[" "www.three.test/a]" "" "http://www.three.test/a]")
+         ("(" "ftp://four.test/a(b)" ")." "ftp://four.test/a(b)")
+         ("<" "https://five.test/foo" " bar>" "https://five.test/foo")
+         ("\"" "www.six.test/a[b]c" "\"" "http://www.six.test/a[b]c")
+         ("" "www.x.test/a?q=x" "&hl;!" "http://www.x.test/a?q=x")
+         ("" "www.x.test/?a=1&amp;b=2" "." "http://www.x.test/?a=1&amp;b=2")
+         ("" "a.b-c_d@a.b" "." "mailto:a.b-c_d@a.b")
+         ("foo\\+" "bar@a_b.c" "" "mailto:bar@a_b.c")))
+    (let ((source (concat prefix text suffix "\n")))
+      (ert-info (source)
+        (with-temp-buffer
+          (insert source)
+          (md-mode)
+          (set-buffer-modified-p nil)
+          (md-mode-toggle-elisp-preview)
+          (let* ((start (1+ (length prefix)))
+                 (end (+ start (length text))))
+            (cl-loop for pos from (point-min) below (point-max)
+                     do (should (equal (md-render-link-url-at-point pos)
+                                       (and (<= start pos) (< pos end) url)))))
+          (should-not (buffer-modified-p))
+          (md-mode-show-source)
+          (should (equal source (buffer-string))))))))
+
+(ert-deftest md-render-elisp-test-autolink-boundaries ()
+  "Reject broken domains, escaped local parts and embedded prefixes."
+  (dolist (text '("<foo\\+@bar.example.com>" "a\\_@a.b" "a.b-c_d@a.b-"
+                  "a.b-c_d@a.b_" "a@b..c" "a@b" "xwww.a.b" "αhttps://a.b"
+                  "<a@-x>" "<a@x-.y>" "a@b.c-foo_"
+                  "http://localhost" "ftp://a..b" "www.bad-" "www.bad_"
+                  "HTTP://a.b" "WWW.a.b" "xftp://a.b" "foo@mail+xyz.example"))
+    (ert-info (text)
+      (with-temp-buffer
+        (insert text)
+        (should-not (md-parse-inline))))))
+
+(ert-deftest md-render-elisp-test-autolink-precedence ()
+  "Keep explicit URLs and angle links distinct from bare autolinks."
+  (with-temp-buffer
+    (insert "[www.example.com](local) [https://a.b][ref] [a@b.c](mail) "
+            "<foo!@example.com> <https://localhost> <a@b> "
+            "`ftp://a.b` <span title=\"www.a.b\">text</span>\n\n"
+            "[ref]: notes.md\n")
+    (should (equal (mapcar (lambda (span) (nth 5 span)) (md-parse-inline))
+                   '("local" "notes.md" "mail" "mailto:foo!@example.com"
+                     "https://localhost" "mailto:a@b")))))
 
 (ert-deftest md-render-elisp-test-boundaries ()
   "Keep delimiters inside prose blocks and outside code and math."

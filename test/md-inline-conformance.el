@@ -190,9 +190,8 @@ Return (RESULT EXPECTED ACTUAL FIRST-DIFFERENCE)."
     (cons totals (nreverse differences))))
 
 (defconst md-inline-conformance--differences
-  '("spec:520" "spec:575" "spec:602" "spec:606" "regression:36"
-    "strikethrough:6" "strikethrough:7" "strikethrough:8" "autolinks:2"
-    "autolinks:6" "autolinks:8" "autolinks:10" "autolinks:13" "pipe_tables:3")
+  '("spec:520" "spec:575" "regression:36" "strikethrough:6"
+    "strikethrough:7" "strikethrough:8" "pipe_tables:3")
   "Known differences for the pinned upstream revisions and Pandoc 3.5.")
 
 (ert-deftest md-inline-conformance-named-references ()
@@ -214,7 +213,7 @@ Return (RESULT EXPECTED ACTUAL FIRST-DIFFERENCE)."
   "Detect changes in the known differences, including improvements."
   (pcase-let ((`(,totals . ,differences) (md-inline-conformance-report)))
     (should (equal differences md-inline-conformance--differences))
-    (should (equal totals [245 544 2 5 5 2]))))
+    (should (equal totals [251 545 1 4 0 2]))))
 
 (provide 'md-inline-conformance)
 ;;; md-inline-conformance.el ends here

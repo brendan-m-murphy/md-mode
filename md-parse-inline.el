@@ -309,48 +309,75 @@ A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
 ;;;; Inline scanning
 
 (defconst md-parse-inline--token
-  (rx (or (any "\\*_~[]$@<`")
-          "![" (seq (or "http://" "https://" "www.") (any alnum))))
+  (rx (or (any "\\*_~[]$@<`") "![" "http://" "https://" "ftp://" "www."))
   "Match the start of a possible inline construct.")
 
-(defun md-parse-inline--autolink (start)
-  "Return an autolink span at START and advance past it on success."
-  (goto-char start)
-  (cond
-   ((looking-at (rx "<" (group (or (seq alpha (+ (any alnum "+.-")) ":"
-                                        (* (not (any "<> \t\n"))))
-                                   (seq (+ (any alnum "._%+-")) "@"
-                                        (+ (any alnum ".-"))))) ">"))
+(defun md-parse-inline--angle-autolink (start)
+  "Return an angle autolink at START, leaving malformed angles as prose."
+  (when (looking-at
+         (rx-let ((label (seq (any "a-zA-Z0-9")
+                              (* (seq (* "-") (any "a-zA-Z0-9"))))))
+           (rx (group
+                (or (seq (any "a-zA-Z") (** 1 31 (any "a-zA-Z0-9+.-")) ":"
+                         (* (not (any "<>" "\0-\s"))))
+                    (seq (+ (any "a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-")) "@"
+                         label (* (seq "." label)) (* "-")))) ">")))
     (let ((url (match-string-no-properties 1)))
       (goto-char (match-end 0))
       (list 'link start (1+ start) (1- (point)) (point)
-            (if (string-search ":" url) url (concat "mailto:" url)))))
-   ((eq (char-after) ?@)
-    (skip-chars-backward "a-zA-Z0-9._%+-")
-    (let ((begin (point)))
-      (if (and (< begin start)
-               (looking-at (rx (+ (any alnum "._%+-")) "@"
-                               (+ (any alnum "-"))
-                               (+ (seq "." (+ (any alnum "-")))))))
-          (let ((url (concat "mailto:" (match-string-no-properties 0))))
-            (goto-char (match-end 0))
-            (list 'link begin begin (point) (point) url))
-        (goto-char (1+ start))
-        nil)))
-   ((and (memq (char-before) '(nil ?\s ?\t ?\n ?\( ?* ?_ ?~))
-         (looking-at (rx (or "http://" "https://" "www.")
-                         (+ (not (any " \t\n<>"))))))
-    (let ((limit (match-end 0)) (depth 0))
-      (while (and (< (point) limit) (>= depth 0))
-        (skip-chars-forward "^()" limit)
-        (when (< (point) limit)
-          (cl-incf depth (if (eq (char-after) ?\() 1 -1))
-          (when (>= depth 0) (forward-char))))
-      (skip-chars-backward ".,:;!?*_~" start)
-      (let ((url (buffer-substring-no-properties start (point))))
-        (list 'link start start (point) (point)
-              (if (string-prefix-p "www." url t) (concat "http://" url) url)))))
-   (t (forward-char) nil)))
+            (if (string-search ":" url) url (concat "mailto:" url))))))
+
+(defun md-parse-inline--domain-end (start)
+  "Return the end of a dotted domain at START for a bare URL or email.
+Each label must end in a letter or digit.  A trailing period stays outside."
+  (save-excursion
+    (goto-char start)
+    (cl-loop with end
+             while (and (> (skip-chars-forward "[:alnum:]_-") 0)
+                        (not (memq (char-before) '(?- ?_))))
+             count t into labels
+             do (setq end (point))
+             while (eq (char-after) ?.)
+             do (forward-char)
+             finally return (and (> labels 1) end))))
+
+(defun md-parse-inline--url-path ()
+  "Advance past a bare URL path, excluding surrounding punctuation."
+  (let ((start (point)) (depth 0))
+    (catch 'end
+      (while t
+        (skip-chars-forward "^ \t\n\r<()&")
+        (pcase (char-after)
+          (?\( (cl-incf depth))
+          (?\) (when (zerop depth) (throw 'end nil))
+               (cl-decf depth))
+          (?& ;; A terminal entity-like suffix need not be a known HTML name.
+           (when (looking-at-p (rx "&" (+ alnum) ";" (* (any "!\"')*,.:;?_~"))
+                                   (or (any " \t\n\r") buffer-end)))
+             (throw 'end nil)))
+          (_ (throw 'end nil)))
+        (forward-char)))
+    (skip-chars-backward ".,:;!?*_~\"'" start)))
+
+(defun md-parse-inline--bare-autolink (start floor)
+  "Read a bare link at START, with point after its prefix or @.
+Do not scan back past FLOOR into escaped text or a previous link."
+  (let* ((email (eq (char-after start) ?@))
+         (www (eq (char-after start) ?w))
+         (begin (if email
+                    (save-excursion
+                      (goto-char start)
+                      (skip-chars-backward "[:alnum:]._+-" floor)
+                      (point))
+                  start)))
+    (when-let* (((if email (< begin start)
+                   (md-parse-inline--class (char-before start))))
+                (end (md-parse-inline--domain-end (if www start (point)))))
+      (goto-char end)
+      (unless email (md-parse-inline--url-path))
+      (list 'link begin begin (point) (point)
+            (concat (cond (email "mailto:") (www "http://"))
+                    (buffer-substring-no-properties begin (point)))))))
 
 (defun md-parse-inline--skip-math (start)
   "Skip a dollar math span at START, leaving prices in prose."
@@ -370,11 +397,15 @@ A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
 (defun md-parse-inline--paragraph (references)
   "Parse one narrowed paragraph with REFERENCES and return inline spans."
   (goto-char (point-min))
-  (let (brackets runs spans last-link)
-    (while (re-search-forward md-parse-inline--token nil t)
+  (let ((email-floor (point-min)) brackets runs spans last-link)
+    ;; Bare prefixes are lowercase.  Angle schemes and HTML can use either case.
+    (while (let ((case-fold-search nil))
+             (re-search-forward md-parse-inline--token nil t))
       (let ((start (match-beginning 0)))
         (pcase (char-after start)
-          (?\\ (when (looking-at-p "[[:punct:]]") (forward-char)))
+          (?\\ (when (looking-at-p (rx (any "!-/" ":-@" "[-`" "{-~")))
+                 (forward-char))
+               (setq email-floor (point)))
           (?`
            (skip-chars-forward "`")
            (let ((width (- (point) start)) (resume (point)))
@@ -400,12 +431,26 @@ A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
                      (push (list 'link open (1+ open) start (cdr target)
                                  (car target)) spans))
                    (goto-char (cdr target)))))))
-          (_ (if-let* ((end (and (eq (char-after start) ?<)
-                                 (md-parse-inline--html-end start))))
-                 (goto-char end)
-               (when-let* ((link (md-parse-inline--autolink start)))
-                 (setq last-link start)
-                 (push link spans)))))))
+          (?< (if-let* ((end (md-parse-inline--html-end start)))
+                  (goto-char end)
+                (when-let* ((link (md-parse-inline--angle-autolink start)))
+                  (setq last-link start)
+                  (push link spans))))
+          (_
+           ;; An explicit destination takes precedence over a URL-like label.
+           (unless (and brackets
+                        (save-excursion
+                          (goto-char (caar brackets))
+                          (when (looking-at md-parse-inline--label)
+                            (goto-char (match-end 0))
+                            (md-parse-inline--link (caar brackets) references))))
+             (when-let* ((link (md-parse-inline--bare-autolink start email-floor)))
+               ;; Underscores in the local part belong to the address.
+               (while (and runs (>= (md-parse-inline--run-start (car runs))
+                                    (cadr link)))
+                 (pop runs))
+               (setq last-link start email-floor (point))
+               (push link spans)))))))
     (nreverse (nconc (md-parse-inline--emphasis (nreverse runs)) spans))))
 
 ;;;; Paragraph boundaries and reference definitions
