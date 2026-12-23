@@ -18,8 +18,9 @@ It provides two views of the same buffer:
 ## Inline preview in this fork
 
 This fork of [yibie/md-mode](https://github.com/yibie/md-mode) adds an
-opt-in Elisp parser for links and emphasis. The aim is to match Pandoc's
-inline behavior while keeping previews local and source positions intact.
+opt-in Elisp parser for links and emphasis. It keeps source positions
+intact and uses Pandoc as an optional comparison. Strikethrough follows
+[GitHub Flavored Markdown](https://github.github.com/gfm/#strikethrough-extension-).
 The original regexp renderer remains the default.
 
 Read the [architecture guide and diagram](docs/architecture/inline-preview.md)
@@ -193,8 +194,9 @@ in this buffer. Run it again to return to the default regexp renderer.
 To start new buffers with the Elisp parser, set
 `(setq-default md-mode-inline-parser 'elisp)`.
 
-The parser handles nested and wrapped emphasis, double-tilde strikethrough,
-balanced link destinations and multiline reference definitions. It
+The parser handles nested and wrapped emphasis, balanced link destinations
+and multiline reference definitions. Both `~single~` and `~~double~~`
+produce strikethrough. Inline runs of three or more tildes stay literal. It
 recognizes links in angle brackets, bare HTTP, HTTPS, FTP and `www.` URLs,
 and email addresses. Inline and reference destinations support escaped
 punctuation and HTML character references. Named references load a bundled

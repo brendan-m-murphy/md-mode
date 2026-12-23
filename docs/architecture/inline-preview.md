@@ -1,9 +1,12 @@
 # Inline parsing in the md-mode fork
 
-The goal is to preview Markdown in Emacs with accurate links and emphasis,
-preserve the editable source, and keep Pandoc optional. The parser lives
-in this fork of [md-mode](https://github.com/yibie/md-mode). It is an
-Elisp library within the existing package. There is one major mode, one
+The goal is to preview Markdown in Emacs with accurate links and emphasis
+while preserving the editable source. Pandoc is an optional reference.
+For strikethrough, use the [GitHub Flavored Markdown rules](https://github.github.com/gfm/#strikethrough-extension-)
+and compare edge cases with GitHub’s cmark-gfm implementation.
+
+The parser lives in this fork of [md-mode](https://github.com/yibie/md-mode).
+It is an Elisp library within the existing package. There is one major mode, one
 set of rendering commands and one distribution.
 
 ## Preview flow
@@ -93,7 +96,7 @@ and table boundaries to find prose. It returns no block tree. The
 comparison measures links, italics, bold and strikethrough. It cannot
 establish full CommonMark or GFM compliance.
 
-The next inline work is strikethrough and image descriptions. For wider
+The next inline work concerns image descriptions. For wider
 coverage, compare block structure separately against Pandoc JSON before
 replacing native block detection. A future block parser could supply
 source ranges to both the inline parser and the existing renderers.

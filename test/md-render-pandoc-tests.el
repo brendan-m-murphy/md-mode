@@ -102,7 +102,9 @@
   (let ((source
          (concat "αβé\t[[nested] **marked phrase**](guide.md) and [100, 164).\n\n"
                  "[manual](docs/a(b).md) [title](docs/(x)/a.md \"title\")\n\n"
-                 "***both*** __bold__ _em_ ~~strike~~ ~single~\n\n"
+                 "***both*** __bold__ _em_ ~~strike~~\n\n"
+                 "word~~gone~~next and ~~!~~\n\n"
+                 "~~**nested**~~ and ~~a~b~~\n\n"
                  "foo_bar_baz x*y*z a**b**c \\*plain\\*\n\n"
                  "a **bold *and em* here** then *a **bold** b*.\n\n"
                  "**wrap\nhere** and [a reference][ref].\n\n"
@@ -127,6 +129,89 @@
         (should-not md-mode-pandoc-preview)
         (should (eq md-mode-inline-parser 'elisp))
         (should (equal (md-render-pandoc-tests--snapshot) elisp)))
+      (md-mode-show-source)
+      (should (equal (buffer-string) source)))))
+
+(ert-deftest md-render-elisp-test-gfm-strikethrough ()
+  "Check GFM section 6.5, adapting examples 491 through 493."
+  (with-temp-buffer
+    (insert "~~old~~ and ~gone~.\n\nAcross ~~two\n\nparagraphs~~.\n\n"
+            "Leave ~~~three~~~ alone.\n")
+    (should (equal (md-parse-inline)
+                   '((strike 1 3 6 8) (strike 13 14 18 19))))))
+
+(ert-deftest md-render-pandoc-test-literal-tilde-bounds ()
+  "Recover nested emphasis when Pandoc includes surrounding tildes."
+  (skip-unless (and (executable-find "pandoc") (libxml-available-p)))
+  (with-temp-buffer
+    (insert "With ~**bold**~ text.\n")
+    (md-mode)
+    (md-mode-toggle-pandoc-preview)
+    (should (memq 'md-render-bold
+                  (ensure-list (md-render-pandoc-tests--property-at "bold" 'face))))))
+
+(ert-deftest md-render-elisp-test-strikethrough-runs ()
+  "Match tilde runs using whitespace, length and the rule of three."
+  (pcase-dolist
+      (`(,text ,expected)
+       '(("a~~!~~b" nil)
+         ("a~~…~~b" nil)
+         ("~~!~~" ((strike 1 3 4 6)))
+         ("a~x~b" ((strike 2 3 4 5)))
+         ("a~~x~~b" ((strike 2 4 5 7)))
+         ("a~~~x~~~b" nil)
+         ("a~~~~x~~~~b" nil)
+         ("~~a~b~~" ((strike 1 3 6 8)))
+         ("~~a ~~ b~~" ((strike 1 3 9 11)))
+         ("~~a~ ~b~~" nil)
+         ("~4 **~75 GB.**" ((strong 4 6 13 15)))
+         ("~*ok*~" ((em 2 3 5 6) (strike 1 2 6 7)))
+         ("~single~" ((strike 1 2 8 9)))
+         ("~x~~" nil)
+         ("~~x~" nil)
+         ("~a ~~b~~ c~" ((strike 4 6 7 9) (strike 1 2 11 12)))
+         ("~~a ~b~ c~~" ((strike 5 6 7 8) (strike 1 3 10 12)))
+         ("~ space~" nil)
+         ("~space ~" nil)
+         ("~~ space~~" nil)
+         ("~~space ~~" nil)
+         ("\\~\\~escaped~~" nil)
+         ("`~~code~~`" nil)))
+    (ert-info (text)
+      (with-temp-buffer
+        (insert text)
+        (should (equal (md-parse-inline) expected))))))
+
+(ert-deftest md-render-elisp-test-strikethrough-preview ()
+  "Hide paired tildes only and keep nested formatting and targets."
+  (let ((source (concat "~single~ and ~~!~~ and a~~~x~~~b\n\n"
+                        "~~**bold** and [link](url)~~\n\n"
+                        "~4 **~75 GB.**\n\n~~a~ ~b~~\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (set-buffer-modified-p nil)
+      (md-mode-toggle-elisp-preview)
+      (should (eq (md-render-pandoc-tests--property-at "!" 'face)
+                  'md-render-strikethrough))
+      (should (equal (md-render-pandoc-tests--property-at "~~!" 'display) ""))
+      (should-not (md-render-pandoc-tests--property-at "~~~x" 'display))
+      (should-not (md-render-pandoc-tests--property-at "x~~~" 'face))
+      (should (equal (md-render-pandoc-tests--property-at "~single" 'display) ""))
+      (should (eq (md-render-pandoc-tests--property-at "single" 'face)
+                  'md-render-strikethrough))
+      (dolist (text '("bold" "link"))
+        (let ((faces (md-render-pandoc-tests--property-at text 'face)))
+          (should (memq 'md-render-strikethrough faces))
+          (should (memq (if (equal text "bold") 'md-render-bold 'md-render-link)
+                        faces))))
+      (should (equal (md-render-pandoc-tests--property-at "link" 'md-render-url)
+                     "url"))
+      (should (eq (md-render-pandoc-tests--property-at "~75" 'face)
+                  'md-render-bold))
+      (should-not (md-render-pandoc-tests--property-at "a~ ~b" 'face))
+      (should-not (md-render-pandoc-tests--property-at "~ ~b" 'display))
+      (should-not (buffer-modified-p))
       (md-mode-show-source)
       (should (equal (buffer-string) source)))))
 

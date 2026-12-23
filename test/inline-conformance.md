@@ -16,11 +16,11 @@ for faces, hidden delimiters and link URLs. This second check uses md-mode's
 Pandoc adapter, which interprets HTML source positions. It also verifies that
 neither inline pass changes the underlying text.
 
-The runner uses `gfm+sourcepos+tex_math_dollars-raw_html` throughout. It reuses
-upstream **inputs** with the installed Pandoc as the reference. It never
-executes fixture commands or compares complete HTML. Code, math, tables,
-images and block layout are outside the score. Examples containing those
-features help detect stray inline formatting.
+The comparison runs Pandoc with `gfm+sourcepos+tex_math_dollars-raw_html`
+on upstream **inputs**. It never executes fixture commands. The score
+covers inline structure and preview properties. Code, math, tables,
+images and block layout are outside the score. Examples containing
+those features help detect stray inline formatting.
 
 ## Results by section
 
@@ -106,6 +106,40 @@ md-mode preserves explicit destinations such as `[www.example.org](notes.md)`
 even when Pandoc 3.5 takes the whole string after the opening bracket
 as a bare URL.
 
+## Strikethrough
+
+[GitHub Flavored Markdown section 6.5](https://github.github.com/gfm/#strikethrough-extension-)
+defines strikethrough as an extension to CommonMark. The Elisp preview
+accepts matching runs of one or two tildes. Longer inline runs stay
+literal. A blank line breaks a pair.
+
+The regular suite adapts GFM examples 491–493. A separate optional test
+uses the eight [commonmark-hs extension inputs](https://github.com/jgm/commonmark-hs/blob/53c6a80ba8d00ab11d9f7bd7326952ae69f6e652/commonmark-extensions/test/strikethrough.md)
+and compares their formatting trees against results recorded with
+[cmarkgfm 2025.10.22](https://pypi.org/project/cmarkgfm/2025.10.22/).
+**All eight match GitHub’s parser.** Running these tests requires neither
+the Python package nor Pandoc.
+
+Agreement with Pandoc 3.5 stayed at 796 of 803. Example 8 (`~~a~ ~b~~`)
+now stays literal in both parsers. Example 2 now differs. All three
+remaining differences in this section reflect GitHub’s behavior.
+
+| Example | Source | GitHub and Elisp | Pandoc 3.5 |
+|---|---|---|---|
+| 2 | `~This is nothing~` | Strikethrough | Literal |
+| 6 | `point~~!~~.` | Literal | Strike the exclamation mark |
+| 7 | `~4 **~75 GB.**` | Bold `~75 GB.` | Literal |
+
+In a separate development check, 1,604 of 2,025 generated paragraphs
+matched cmark-gfm before the change and all 2,025 matched afterward.
+Each input had the form `p` + left context + opening run + body +
+closing run + right context + `p`. The two contexts independently used
+a letter, punctuation (comma on the left and period on the right) or
+space. Each run had one to five tildes. Bodies were `x`, `!`, `a~b`,
+`a ~b~ c`, `**bold**`, `a~ ~b`, `a~~b`, and `x` with a leading or
+trailing space. This check compared the paragraph markup reconstructed
+from the emphasis spans. It is separate from the 803-example score.
+
 ## Whole documents and container boundaries
 
 The optional suite also compares both previews character by character
@@ -122,12 +156,9 @@ Unescaped parentheses in a bare destination are limited to 32 levels.
 
 ## Where to improve
 
-1. **Strikethrough.** Check punctuation and interacting single and double
-   tildes in extension cases 6–8. Installed Pandoc and newer commonmark-hs
-   expectations can differ, so review these before changing the parser.
-2. **Images.** Two examples expose links inside image descriptions.
+1. **Images.** Two examples expose links inside image descriptions.
    These include the only remaining difference in the CommonMark links section.
-3. **Source ranges.** The two property-only differences involve an escaped
+2. **Source ranges.** The two property-only differences involve an escaped
    pipe in a table and a title immediately after an angle destination.
    The Elisp parser requires whitespace before a title as in commonmark-hs
    regression 36. Pandoc 3.5 accepts the adjacent title.
@@ -151,6 +182,9 @@ emacs -Q --batch -L . -L /path/to/textui \
   -l test/md-inline-conformance.el \
   -f ert-run-tests-batch-and-exit
 ```
+
+To check the strikethrough extension alone without Pandoc, replace the last
+line with `--eval '(ert-run-tests-batch-and-exit "conformance-strikethrough")'`.
 
 For an exploratory report on other revisions, replace the last line with
 `-f md-inline-conformance-report`. Each difference includes its input,

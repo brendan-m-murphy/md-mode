@@ -190,9 +190,27 @@ Return (RESULT EXPECTED ACTUAL FIRST-DIFFERENCE)."
     (cons totals (nreverse differences))))
 
 (defconst md-inline-conformance--differences
-  '("spec:520" "spec:575" "regression:36" "strikethrough:6"
-    "strikethrough:7" "strikethrough:8" "pipe_tables:3")
+  '("spec:520" "spec:575" "regression:36" "strikethrough:2"
+    "strikethrough:6" "strikethrough:7" "pipe_tables:3")
   "Known differences for the pinned upstream revisions and Pandoc 3.5.")
+
+(ert-deftest md-inline-conformance-strikethrough ()
+  "Check all eight extension inputs against GitHub-style formatting.
+These expected trees were recorded with cmarkgfm 2025.10.22."
+  (let* ((root (or (getenv "COMMONMARK_HS_DIR")
+                   (expand-file-name "commonmark-hs" md-inline-conformance--root)))
+         (file (expand-file-name "commonmark-extensions/test/strikethrough.md" root))
+         (cases (md-inline-conformance--spec file "strikethrough"))
+         (expected '(((strike (em))) ((strike)) ((strike)) ((strike))
+                     ((strike) (strike)) nil ((strong)) nil)))
+    (should (= (length cases) (length expected)))
+    (cl-loop for (id _ source) in cases
+             for tree in expected
+             do (ert-info (id)
+                  (with-temp-buffer
+                    (insert source)
+                    (should (equal (md-inline-conformance--spans (md-parse-inline))
+                                   tree)))))))
 
 (ert-deftest md-inline-conformance-named-references ()
   "Compare every bundled HTML name to Pandoc in a single document."

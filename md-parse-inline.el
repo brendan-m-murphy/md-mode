@@ -182,7 +182,7 @@ Point follows the closing bracket."
            (left (and (not (eq after 'space)) (or (null after) before)))
            (right (and (not (eq before 'space)) (or (null before) after)))
            (size (- (point) start)))
-      (unless (and (eq char ?~) (/= size 2))
+      (unless (and (eq char ?~) (> size 2))
         (make-md-parse-inline--run
          :char char :start start :end (point) :length size
          :open (and left (or (not (eq char ?_)) (not right) (eq before 'punct)))
@@ -191,14 +191,12 @@ Point follows the closing bracket."
 (defun md-parse-inline--match-p (open close)
   "Check whether OPEN and CLOSE can pair, including the rule of three."
   (let ((a (md-parse-inline--run-length open))
-        (b (md-parse-inline--run-length close))
-        (char (md-parse-inline--run-char open)))
-    (and (eq char (md-parse-inline--run-char close))
-         (if (eq char ?~) (= a b)
-           (not (and (or (md-parse-inline--run-close open)
-                         (md-parse-inline--run-open close))
-                     (zerop (% (+ a b) 3))
-                     (not (zerop (% a 3)))))))))
+        (b (md-parse-inline--run-length close)))
+    (and (eq (md-parse-inline--run-char open) (md-parse-inline--run-char close))
+         (not (and (or (md-parse-inline--run-close open)
+                       (md-parse-inline--run-open close))
+                   (zerop (% (+ a b) 3))
+                   (not (zerop (% a 3))))))))
 
 (defun md-parse-inline--emphasis (delimiters)
   "Return spans in reverse completion order from DELIMITERS."
@@ -219,8 +217,16 @@ Point follows the closing bracket."
               (while (and candidates (< left end)
                           (>= (md-parse-inline--run-start (car candidates)) floor))
                 (let ((open (car candidates)))
-                  (if (not (md-parse-inline--match-p open run))
-                      (pop candidates)
+                  (cond
+                   ((not (md-parse-inline--match-p open run))
+                    (pop candidates))
+                   ;; GFM pairs whole tilde runs.  Mismatched widths
+                   ;; consume the delimiters but leave their text literal.
+                   ((and (eq char ?~)
+                         (/= (md-parse-inline--run-length open)
+                             (md-parse-inline--run-length run)))
+                    (setq stack (cdr candidates) left end))
+                   (t
                     (let* ((begin (md-parse-inline--run-start open))
                            (inner (md-parse-inline--run-end open))
                            (width (min 2 (- inner begin) (- end left)))
@@ -233,7 +239,7 @@ Point follows the closing bracket."
                       (cl-decf (md-parse-inline--run-end open) width)
                       ;; Discard intervening openers to prevent crossing spans.
                       (when (= (- inner width) begin) (pop candidates))
-                      (setq stack candidates)))))
+                      (setq stack candidates))))))
               (when (< left end) (puthash key left floors))))
           (when (and (< left end) (md-parse-inline--run-open run))
             (setf (md-parse-inline--run-start run) left)

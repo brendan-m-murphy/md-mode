@@ -105,7 +105,13 @@ Use STARTS as the index of line positions."
           (let* ((width (length delimiter))
                  (begin (- left width))
                  (end (+ right width)))
-            (when (and (= begin (car bounds)) (<= end (point-max))
+            ;; Pandoc 3.5 sometimes gives a child the range of an
+            ;; enclosing literal tilde pair.  Verify both delimiters
+            ;; against the original source around the child content.
+            (when (and (or (= begin (car bounds))
+                           (and (< (car bounds) begin (cdr bounds))
+                                (eq (char-after (car bounds)) ?~)))
+                       (<= end (point-max))
                        (equal delimiter (buffer-substring-no-properties begin left))
                        (equal delimiter (buffer-substring-no-properties right end)))
               (md-render--style-span
