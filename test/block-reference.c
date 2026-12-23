@@ -14,8 +14,12 @@ static void emit(cmark_node *node) {
     const char *kind = cmark_node_get_type_string(node);
     if (!strcmp(kind, "paragraph") || !strcmp(kind, "heading") ||
         !strcmp(kind, "table_cell")) {
+        // Empty headings and padded cells can have allocated but unwritten
+        // content buffers. Only read Markdown for leaves with inline children.
+        const char *content = cmark_node_first_child(node)
+                                ? cmark_node_get_string_content(node) : "";
         printf("%s%c%d%c%s%c", kind, 0, cmark_node_get_start_line(node), 0,
-               cmark_node_get_string_content(node), 0);
+               content, 0);
     } else if (cmark_node_get_type(node) == CMARK_NODE_TEXT) {
         const char *text = cmark_node_get_literal(node);
         for (node = cmark_node_parent(node); node; node = cmark_node_parent(node)) {

@@ -334,6 +334,15 @@ Return the per-case scores without updating the checked-in baseline."
          (should (equal result actual)))))
     (should-not results)))
 
+(ert-deftest md-block-conformance-empty-leaves ()
+  "Keep an empty heading and a padded table cell free of stray text."
+  (md-block-conformance--compare
+   '((spec 1 "#\n\n| a | b |\n|---|---|\n| c |\n"))
+   (lambda (_ expected actual)
+     (should (equal (mapcar #'caddr (nth 2 expected)) '("" "a" "b" "c" "")))
+     (should (equal (car expected) '(("a") ("b") ("c"))))
+     (should (equal (car expected) (car actual))))))
+
 (ert-deftest md-block-conformance-classification ()
   "Distinguish a split paragraph from lost formatting on the same words."
   (let ((expected '((("z1" "z2")) ("z1:em"))))
