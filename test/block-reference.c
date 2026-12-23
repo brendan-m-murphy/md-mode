@@ -72,6 +72,13 @@ static void emit(cmark_node *node, const char *input, struct header *header) {
         int column = cmark_node_get_start_column(node);
         int end = cmark_node_get_end_line(node);
         int last = cmark_node_get_end_column(node);
+        // A fence implicitly closed by a container exit is finalized on
+        // the next line. Its extent cannot exceed its enclosing block.
+        cmark_node *parent = cmark_node_parent(node);
+        if (!strcmp(kind, "fence") && end > cmark_node_get_end_line(parent)) {
+            end = cmark_node_get_end_line(parent);
+            last = cmark_node_get_end_column(parent);
+        }
         if (!strcmp(kind, "table")) {
             *header = table_header(node, input);
             if (header->line) {

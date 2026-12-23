@@ -159,6 +159,14 @@ Each callout kind tints this panel with its own accent color; see
 
 ;;;; Options
 
+(defcustom md-render-block-parser 'regexp
+  "Select how Markdown code fences are located in source and preview.
+Use `elisp' for experimental container-aware fences or `regexp' for
+the original detector.  This is independent of `md-mode-inline-parser'."
+  :type '(choice (const regexp) (const elisp))
+  :group 'md-render)
+(make-variable-buffer-local 'md-render-block-parser)
+
 (defcustom md-render-image-max-width 0.4
   "Maximum width of inline images.
 An integer is a width in pixels.  A float between 0 and 1 is a fraction
@@ -409,8 +417,23 @@ BODY is the block's text, or nil while the block is still open."
     (:body . ,body)
     (:complete . ,(and body t))))
 
+(autoload 'md-parse-block-fences "md-parse-block")
+(autoload 'md-parse-block-body "md-parse-block")
+
 (defun md-render--source-blocks ()
   "Return descriptors for every fenced block in the buffer, in order."
+  (if (eq md-render-block-parser 'elisp)
+      (cl-loop for node in (md-parse-block-fences)
+               collect (cons (cons :fence node)
+                             (md-render--block-descriptor
+                              (plist-get node :language) (plist-get node :start)
+                              (plist-get node :end)
+                              (when (plist-get node :close)
+                                (md-parse-block-body node)))))
+    (md-render--regexp-source-blocks)))
+
+(defun md-render--regexp-source-blocks ()
+  "Find backtick blocks with the original line regexp."
   (let ((case-fold-search nil)
         (blocks nil)
         (open nil))

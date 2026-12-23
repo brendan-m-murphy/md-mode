@@ -936,6 +936,83 @@
         (md-mode-show-source)
         (should (equal source (buffer-string)))))))
 
+(ert-deftest md-mode-parsed-fence-preview ()
+  "Protect code in containers and resume both previews after each panel."
+  (let ((source (concat "- ```sh\n  ls\n  ````\n\n## Next\n\nThen [read](u).\n\n"
+                        "~~~sh\n# literal\n~~~\n\n> ```\n> *raw*\n> ```\n\n"
+                        "| a | b |\n|---|---|\n| c | d |\n")))
+    (dolist (parser '(regexp elisp))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser 'elisp
+                    md-mode-inline-parser parser)
+        (let ((md-render-render-functions nil)) (md-mode-render))
+        (dolist (body '("ls" "# literal" "*raw*"))
+          (goto-char (point-min))
+          (search-forward body)
+          (should (equal body (md-render-source-block-at-point (1- (point))))))
+        (should (md-mode-tests--has-face-p "Next" 'md-render-header-2))
+        (should (md-mode-tests--has-face-p "read" 'md-render-link))
+        (should (text-property-not-all 1 (point-max) 'md-render-table-source nil))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-parsed-fence-editing ()
+  "Use the same node for highlighting, navigation, selection and folding."
+  (with-temp-buffer
+    (insert "# First\n\n- > ~~~~sh\n  > # code\n  > ~~~\n  > ~~~~~\n\n# Next\n")
+    (md-mode)
+    (setq-local md-render-block-parser 'elisp)
+    (font-lock-ensure)
+    (should (md-mode-tests--has-face-p "~~~~sh" 'md-render-source-block-language))
+    (should (md-mode-tests--has-face-p "# code" 'md-render-source-block))
+    (should (md-mode--inside-fenced-block-p))
+    (pcase-let ((`(,begin . ,end) (md-mode--fenced-block-bounds)))
+      (goto-char begin)
+      (should (equal (md-mode--fenced-block-fold-bounds)
+                     (cons (pos-bol 2) end))))
+    (goto-char (point-min))
+    (md-mode-next-heading)
+    (should (looking-at-p "# Next"))
+    (should-not (md-mode--inside-fenced-block-p))))
+
+(ert-deftest md-mode-parsed-fence-source-map ()
+  "Strip container offsets and invalidate cached nodes after editing."
+  (with-temp-buffer
+    (insert "> 1.   ```sh extra\n>        x\n>      ```\n")
+    (let* ((node (car (md-parse-block-fences)))
+           (line (car (plist-get node :lines))))
+      (should (equal '(quote 5) (plist-get node :parents)))
+      (should (equal "sh" (plist-get node :language)))
+      (should (equal "  x" (md-parse-block-body node)))
+      (should (equal "  x" (buffer-substring (car line) (cadr line))))
+      (goto-char (plist-get node :close))
+      (delete-char 1)
+      (should-not (plist-get (car (md-parse-block-fences)) :close)))))
+
+(ert-deftest md-mode-restore-indented-heading ()
+  "Retain leading spaces when restoring heading markup."
+  (let ((source "  ## Title\n\n    # example\n"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (md-mode-render)
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-mode-parsed-fence-boundaries ()
+  "Preserve empty, adjacent, unclosed and false fences on a round trip."
+  (dolist (source '("~~~\n~~~\n```\n```" "```\n\n```\n"
+                    "~~~\n```\n# raw\n~~~\n" "> ~~~\n> *code*\n# After\n"
+                    "    ```\n    raw\n    ```\n" "```code``` then *em*\n"
+                    "<pre>\n~~~\n</pre>\n\n# After\n"))
+    (with-temp-buffer
+      (insert source)
+      (setq-local md-render-block-parser 'elisp)
+      (md-render-replace-markup :render-images nil :highlight-blocks nil)
+      (should (equal source (md-render-reconstruct (point-min) (point-max)))))))
+
 (ert-deftest md-mode-styles-fenced-code-blocks ()
   (with-temp-buffer
     (insert "```elisp\n(message \"**not bold**\")\n| A | B |\n|---|---|\n```\n")

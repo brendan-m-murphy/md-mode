@@ -430,16 +430,25 @@ independent editing mode."
          (face-remap-add-relative md-face markdown-face)))
      md-mode--markdown-face-alist)))
 
+(defun md-mode--fence-at (pos)
+  "Return the parsed fence containing POS in the accessible source."
+  (cl-find-if (lambda (node)
+                (and (<= (plist-get node :start) pos)
+                     (< pos (plist-get node :end))))
+              (md-parse-block-fences)))
+
 (defun md-mode--inside-fenced-block-p (&optional position)
   "Return non-nil when POSITION or point is inside a fenced code block."
   (let ((end (or position (point)))
         inside)
-    (save-match-data
-      (save-excursion
-        (goto-char (point-min))
-        (while (re-search-forward md-mode--fence-regexp end t)
-          (setq inside (not inside)))))
-    inside))
+    (if (eq md-render-block-parser 'elisp)
+        (and (md-mode--fence-at end) t)
+      (save-match-data
+        (save-excursion
+          (goto-char (point-min))
+          (while (re-search-forward md-mode--fence-regexp end t)
+            (setq inside (not inside)))))
+      inside)))
 
 (defun md-mode--front-matter-fold-bounds ()
   "Return fold bounds when point is on the front matter opener."
@@ -458,13 +467,19 @@ independent editing mode."
   "Return fold bounds when point is on a fenced code block opener."
   (save-excursion
     (beginning-of-line)
-    (when (and (looking-at md-mode--fence-regexp)
-               (not (md-mode--inside-fenced-block-p (point))))
-      (forward-line 1)
-      (let ((begin (point)))
-        (when (re-search-forward md-mode--fence-regexp nil t)
-          (forward-line 1)
-          (cons begin (point)))))))
+    (if (eq md-render-block-parser 'elisp)
+        (when-let* ((node (md-mode--fence-at (point)))
+                    ((= (point) (plist-get node :start)))
+                    ((plist-get node :close)))
+          (forward-line)
+          (cons (point) (plist-get node :end)))
+      (when (and (looking-at md-mode--fence-regexp)
+                 (not (md-mode--inside-fenced-block-p (point))))
+        (forward-line 1)
+        (let ((begin (point)))
+          (when (re-search-forward md-mode--fence-regexp nil t)
+            (forward-line 1)
+            (cons begin (point))))))))
 
 (defun md-mode--block-fold-bounds ()
   "Return front matter or fenced code fold bounds at point."
@@ -1249,6 +1264,13 @@ ignored."
 
 (defun md-mode--fenced-block-bounds ()
   "Return bounds of the fenced block at point."
+  (if (eq md-render-block-parser 'elisp)
+      (when-let* ((node (md-mode--fence-at (point))))
+        (cons (plist-get node :start) (plist-get node :end)))
+    (md-mode--regexp-fenced-block-bounds)))
+
+(defun md-mode--regexp-fenced-block-bounds ()
+  "Find the original backtick block around point."
   (let ((origin (line-beginning-position))
         opening)
     (save-excursion
@@ -1786,14 +1808,40 @@ Applies to both the edit and the rendered view."
 
 (defun md-mode--syntax-propertize (start end)
   "Mark fenced code block delimiters between START and END."
-  (goto-char start)
-  (let ((opening (not (md-mode--inside-fenced-block-p start))))
-    (while (re-search-forward md-mode--fence-regexp end t)
-      (let ((position (match-beginning 1)))
-        (put-text-property
-         position (1+ position) 'syntax-table
-         (string-to-syntax (if opening "< b" "> b")))
-        (setq opening (not opening))))))
+  (if (eq md-render-block-parser 'elisp)
+      (dolist (node (md-parse-block-fences))
+        (let ((open (plist-get node :open))
+              (close (or (plist-get node :close)
+                         ;; Stop an implicit block at its container boundary.
+                         (when (< (plist-get node :end) (point-max))
+                           (1- (plist-get node :end))))))
+          (when (and (<= start open) (< open end))
+            (put-text-property open (1+ open) 'syntax-table
+                               (string-to-syntax "< b")))
+          (when (and close (<= start close) (< close end))
+            (put-text-property close (1+ close) 'syntax-table
+                               (string-to-syntax "> b")))))
+    (goto-char start)
+    (let ((opening (not (md-mode--inside-fenced-block-p start))))
+      (while (re-search-forward md-mode--fence-regexp end t)
+        (let ((position (match-beginning 1)))
+          (put-text-property
+           position (1+ position) 'syntax-table
+           (string-to-syntax (if opening "< b" "> b")))
+          (setq opening (not opening)))))))
+
+(defun md-mode--match-fence (limit)
+  "Match a source fence delimiter before LIMIT for Font Lock."
+  (if (eq md-render-block-parser 'regexp)
+      (re-search-forward md-mode--fence-regexp limit t)
+    (catch 'matched
+      (dolist (node (md-parse-block-fences))
+        (dolist (pos (list (plist-get node :open) (plist-get node :close)))
+          (when (and pos (<= (point) pos) (< pos limit))
+            (goto-char pos)
+            (goto-char (min limit (pos-eol)))
+            (set-match-data (list pos (point)))
+            (throw 'matched t)))))))
 
 (defun md-mode--syntactic-face (state)
   "Return the face for syntactic parse STATE."
@@ -1839,7 +1887,7 @@ Ignore _OLD-LENGTH, the length of the replaced text."
             'md-render-header-1
           'md-render-header-2))
      (2 'md-mode-markup))
-    (,md-mode--fence-regexp (0 'md-render-source-block-language t))
+    (md-mode--match-fence (0 'md-render-source-block-language t))
     ("^[ \t]*>[ \t]+\\(\\[!\\(?:NOTE\\|TIP\\|IMPORTANT\\|WARNING\\|CAUTION\\)\\]\\)"
      (1 'md-mode-callout prepend))
     ("^\\(######\\)[ \t]+\\(.+\\)$"

@@ -121,7 +121,9 @@ Use it on fresh source, before any markup has been rendered."
           (md-render--style-dividers avoid-ranges)
           (md-render--style-callouts avoid-ranges)
           (md-render--style-blockquotes avoid-ranges)
-          (md-render--style-source-blocks highlight-blocks)
+          (if (eq md-render-block-parser 'elisp)
+              (md-render--style-parsed-blocks blocks highlight-blocks)
+            (md-render--style-source-blocks highlight-blocks))
           (md-render--style-tables :avoid-ranges source-ranges
                                    :defer defer-tables)
           (md-render--annotate-list-lines avoid-ranges)

@@ -640,12 +640,14 @@ Inside code and raw HTML, only consume the existing container prefix."
       (md-parse-inline--html-block t)
       (save-excursion (md-parse-inline--item-indent nil))))
 
-(defun md-parse-inline--blocks (references)
+(defun md-parse-inline--blocks (references &optional fence-parser)
   "Collect REFERENCES and return prose ranges, excluding code and HTML.
+When provided, FENCE-PARSER returns ordered nodes with :start and :end.
 Item columns are relative to the quote prefix.  Keep them across blank
 lines so indentation is measured from the enclosing item."
   (goto-char (point-min))
   (let ((tab-width 4) (quotes 0) (line (point))
+        (nodes (when fence-parser (funcall fence-parser)))
         start blocks items fence html table)
     (cl-labels
         ((flush ()
@@ -684,7 +686,13 @@ lines so indentation is measured from the enclosing item."
           (cl-decf indent (or (car items) 0))
           (when (and table (not (save-excursion (search-forward "|" (pos-eol) t))))
             (setq table nil))
+          (while (and nodes (< (plist-get (car nodes) :start) line))
+            (pop nodes))
           (cond
+           ((and nodes (= line (plist-get (car nodes) :start)))
+            (leave-container)
+            ;; The loop advances one line after processing this block.
+            (goto-char (1- (plist-get (pop nodes) :end))))
            (fence
             (when (and (< indent 4) (looking-at-p fence))
               (setq fence nil)))
@@ -693,7 +701,8 @@ lines so indentation is measured from the enclosing item."
                       (re-search-forward html (pos-eol) t))
               (setq html nil)))
            ((or (eolp) (and (not start) (>= indent 4))) (flush))
-           ((and (< indent 4) (looking-at md-parse-inline--fence-opener))
+           ((and (not fence-parser) (< indent 4)
+                 (looking-at md-parse-inline--fence-opener))
             (flush)
             (let ((run (or (match-string 1) (match-string 2))))
               (setq fence (concat run (substring run -1) "*[ \t]*$"))))
@@ -717,8 +726,9 @@ lines so indentation is measured from the enclosing item."
       (flush))
     (nreverse blocks)))
 
-(defun md-parse-inline ()
+(defun md-parse-inline (&optional fence-parser)
   "Parse inline Markdown in the accessible buffer without changing it.
+Optional FENCE-PARSER supplies ordered fence nodes for the buffer.
 Return spans (KIND BEGIN LEFT RIGHT END [URL]).  BEGIN and END bound
 the markup, LEFT and RIGHT bound the content.  All ranges use exclusive
 end positions.  KIND is one of em, strong, strike or link.  Nested
@@ -727,7 +737,7 @@ spans precede their parents.  Only links include a URL."
     (save-match-data
       (let* ((case-fold-search t)
              (references (make-hash-table :test #'equal))
-             (blocks (md-parse-inline--blocks references)))
+             (blocks (md-parse-inline--blocks references fence-parser)))
         (cl-loop for (start . end) in blocks
                  append (save-restriction
                           (narrow-to-region start end)

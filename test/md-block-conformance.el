@@ -201,10 +201,18 @@ The renderer includes leading indentation and, for fences, a newline."
 
 (defun md-block-conformance--renderer ()
   "Collect fences and tables with the preview's own block detectors."
-  (let* ((ranges (md-render--block-ranges (md-render--source-blocks)))
+  (let* ((blocks (md-render--source-blocks))
+         (ranges (md-render--block-ranges blocks))
          (tables (md-render--find-tables (md-render-sort-ranges ranges))))
-    (append (cl-loop for (start . end) in ranges
-                     collect (md-block-conformance--span "fence" start end))
+    (append (cl-loop for block in blocks
+                     for (start . end) in ranges
+                     for node = (alist-get :fence block)
+                     for span = (md-block-conformance--span
+                                 "fence" (or (plist-get node :open) start) end)
+                     do (setf (cadr span)
+                              (cl-loop for parent in (plist-get node :parents)
+                                       sum (if (eq parent 'quote) 1 2)))
+                     collect span)
             (cl-loop for table in tables
                      collect (md-block-conformance--span
                               "table" (plist-get table :start)
@@ -215,7 +223,10 @@ The renderer includes leading indentation and, for fences, a newline."
   (with-temp-buffer
     (insert source)
     (let* ((case-fold-search t)
-           (ranges (md-parse-inline--blocks (make-hash-table :test #'equal)))
+           (parser (when (eq md-render-block-parser 'elisp)
+                     #'md-parse-block-fences))
+           (ranges (md-parse-inline--blocks (make-hash-table :test #'equal)
+                                            parser))
            (groups
             (cl-loop for (begin . end) in ranges
                      for tokens = (md-block-conformance--tokens
@@ -223,7 +234,7 @@ The renderer includes leading indentation and, for fences, a newline."
                      when tokens collect tokens))
            (styles
             (when probes
-              (cl-loop for (kind _ left right _ url) in (md-parse-inline)
+              (cl-loop for (kind _ left right _ url) in (md-parse-inline parser)
                        append (md-block-conformance--styles
                                (symbol-name kind) url
                                (buffer-substring left right))))))
@@ -323,12 +334,14 @@ D means every span was found but at least one depth was wrong."
           ((equal (mapcar #'cddr tables) (mapcar #'cddr grid)) ?C)
           (t ?X))))
 
-(defun md-block-conformance--scores (seed count)
-  "Return scanner and renderer scores for COUNT samples each with SEED."
+(defun md-block-conformance--scores (seed count &optional check)
+  "Return results for SEED and COUNT samples per family.
+When supplied, call CHECK with the case and both projections."
   (let ((previous 0) scores)
     (md-block-conformance--compare
      (md-block-conformance--cases seed count)
      (lambda (case expected actual)
+       (when check (funcall check case expected actual))
        (pcase-let ((`(,family ,number ,_) case))
          (unless (eq family (caar scores))
            (push (list family nil nil) scores)
@@ -496,9 +509,10 @@ Return the per-case scores without updating the checked-in baseline."
             (pcase (aref status 1)
               (?C '(fences)) (?T '(tables)) (?X '(fences tables))))))
 
-(defun md-block-conformance--changes (before after)
+(defun md-block-conformance--changes (before after &optional guard)
   "Compare BEFORE and AFTER, including partial fixes.
-Count each document once per direction, even if several checks changed."
+Count each document once per direction, even if several checks changed.
+With GUARD, report all changes and fail on any regression."
   (let* ((old (md-block-conformance--outcomes before))
          (new (md-block-conformance--outcomes after))
          (keys (delete-dups (append (hash-table-keys old)
@@ -528,9 +542,12 @@ Count each document once per direction, even if several checks changed."
                           (if broken (format " broken %s" broken) ""))
                   lines)))))
     (with-temp-buffer
-      (pcase-dolist (`(,family ,fixed ,broken) (nreverse totals))
+      (pcase-dolist (`(,family ,fixed ,broken) (reverse totals))
         (insert (format "%s  %d fixed  %d broken\n" family fixed broken)))
       (dolist (line (nreverse lines)) (insert line))
+      (when (and guard (cl-some (lambda (row) (> (caddr row) 0)) totals))
+        (princ (buffer-string))
+        (ert-fail "A previously passing block check regressed"))
       (buffer-string))))
 
 (ert-deftest md-block-conformance-changes ()
@@ -680,6 +697,55 @@ alone clears the missing entry without introducing a new failure."
       (dolist (item fixed) (princ (concat "Fixed " item "\n")))
       (dolist (item broken) (princ (concat "Broken " item "\n")))
       (ert-fail "Pandoc renderer spans changed"))))
+
+(ert-deftest md-block-conformance-container-exit ()
+  "Exclude the first unquoted line when an open fence leaves its quote."
+  (md-block-conformance--compare
+   '((spec 1 "> ~~~\n> raw\n# Visible\n"))
+   (lambda (_ expected _actual)
+     (should (equal (md-block-conformance--spans expected "fence")
+                    '(("fence" 1 1 3 2 5)))))))
+
+(ert-deftest md-block-conformance-parsed-fences ()
+  "Check every fence against the reference and guard earlier successes."
+  (let* ((md-render-block-parser 'elisp)
+         (baseline (with-temp-buffer
+                     (insert-file-contents
+                      (expand-file-name "block-baseline.txt"
+                                        md-block-conformance--directory))
+                     (buffer-string)))
+         mismatches
+         (scores
+          (md-block-conformance--scores
+           1 512
+           (lambda (case expected actual)
+             (unless (equal (md-block-conformance--spans expected "fence")
+                            (md-block-conformance--spans actual "fence"))
+               (push (format "%s:%d" (car case) (cadr case)) mismatches))))))
+    (princ "\nOpt-in Elisp fences\n")
+    (md-block-conformance--summary scores)
+    (md-block-conformance--changes
+     baseline (md-block-conformance--baseline scores) t)
+    (when mismatches
+      (ert-fail (concat "Fence mismatches in "
+                        (string-join (nreverse mismatches) ", "))))))
+
+(ert-deftest md-block-conformance-fence-round-trips ()
+  "Restore all generated fence documents with either inline preview."
+  (let ((md-render-render-functions nil))
+    (cl-loop for number from 1 to 512
+             for source = (md-block-conformance--generate 'fences number 1)
+             do (dolist (parser '(regexp elisp))
+                  (ert-info ((format "%s fences:%d" parser number))
+                    (with-temp-buffer
+                      (insert source)
+                      (setq-local md-render-block-parser 'elisp)
+                      (md-render-replace-markup
+                       :render-images nil :highlight-blocks nil :defer-tables t
+                       :inline-renderer (when (eq parser 'elisp)
+                                          #'md-render-elisp-inline))
+                      (should (equal source (md-render-reconstruct
+                                             (point-min) (point-max))))))))))
 
 (ert-deftest md-block-conformance-corpus ()
   "Report every changed case before failing the baseline check."
