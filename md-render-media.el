@@ -41,6 +41,8 @@
 (require 'url-util)
 (require 'md-render-table)
 
+(declare-function image-flush "image.c" (spec &optional frame))
+
 ;;;; Options
 
 (defcustom md-render-math-enabled t

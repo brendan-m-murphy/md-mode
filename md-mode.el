@@ -44,6 +44,11 @@
 (require 'text-property-search)
 (require 'textui)
 
+;; These primitives are absent from some terminal-only Emacs builds.
+(declare-function font-at "font.c" (position &optional window string))
+(declare-function set-fontset-font "fontset.c"
+                  (fontset characters font-spec &optional frame add))
+
 (autoload 'md-render-pandoc-inline "md-render-pandoc")
 
 (defgroup md nil
