@@ -32,6 +32,7 @@
 
 (require 'cl-lib)
 (require 'md-render-core)
+(require 'rx)
 
 ;;;; Replacing markup
 
@@ -204,8 +205,11 @@ Group 1 is the label.  The destination is either an angle-bracketed
 path in group 2, which may contain spaces and parentheses, or a bare
 destination in group 3.  When AS-IMAGE? is non-nil, match image markup
 with a leading `!', whose label may be empty."
-  (concat (if as-image? "!\\[\\([^]]*\\)\\]" "\\[\\([^]]+\\)\\]")
-          "(\\(?:<\\([^<>\n]*\\)>\\|\\([^)]+\\)\\))"))
+  ;; An unescaped opening bracket starts a new link candidate.
+  (let ((label-char (rx (or (seq "\\" nonl) (not (any "[]\\"))))))
+    (concat (if as-image? "!\\[" "\\[")
+            "\\(" label-char (if as-image? "*" "+") "\\)\\]"
+            "(\\(?:<\\([^<>\n]*\\)>\\|\\([^)]+\\)\\))")))
 
 (defun md-render--link-markup-url ()
   "Return the destination of the last link markup match."

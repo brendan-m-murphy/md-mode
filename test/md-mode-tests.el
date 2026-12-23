@@ -2636,6 +2636,26 @@ buffer?\" conflict (a hard error in batch)."
       (md-mode-show-source)
       (should (equal (buffer-string) source)))))
 
+(ert-deftest md-mode-render-keeps-open-intervals-out-of-links ()
+  (with-temp-buffer
+    (let ((source (concat "Use [2, 5) and [5, 8).\n\nThis is ordinary prose.\n\n"
+                          "[The guide](guide.md)\n\n[A wrapped\nlabel](other.md)\n")))
+      (insert source)
+      (md-mode)
+      (set-buffer-modified-p nil)
+      (md-mode-render)
+      (dolist (entry '(("[2, 5)" . nil)
+                       ("This is ordinary prose." . nil)
+                       ("The guide" . "guide.md")
+                       ("A wrapped\nlabel" . "other.md")))
+        (goto-char (point-min))
+        (search-forward (car entry))
+        (should (equal (md-render-link-url-at-point (match-beginning 0))
+                       (cdr entry))))
+      (md-mode-show-source)
+      (should-not (buffer-modified-p))
+      (should (equal (buffer-string) source)))))
+
 (provide 'md-mode-tests)
 
 ;;; md-mode-tests.el ends here
