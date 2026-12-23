@@ -57,7 +57,8 @@
       (vconcat (nreverse starts)))))
 
 (defun md-render-pandoc--position (line column starts)
-  "Convert one-based LINE and COLUMN to a buffer position using STARTS."
+  "Convert one-based LINE and COLUMN to a buffer position.
+Use STARTS as the index of line positions."
   (when (and (<= 1 line (length starts)) (> column 0))
     (let* ((start (aref starts (1- line)))
            (limit (if (< line (length starts)) (1- (aref starts line)) (point-max)))
@@ -75,7 +76,8 @@
             (when (= offset column) (point))))))))
 
 (defun md-render-pandoc--range (node starts)
-  "Return the outer source bounds of NODE using line positions in STARTS."
+  "Return the outer source bounds of NODE.
+Use STARTS as the index of line positions."
   (when-let* ((attribute (dom-attr node 'data-pos))
               (pieces (split-string attribute ";" t)))
     (let ((pattern (rx string-start (group (+ digit)) ":" (group (+ digit)) "-"

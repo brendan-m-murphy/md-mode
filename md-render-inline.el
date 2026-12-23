@@ -304,7 +304,7 @@ LINE is nil when URL carries no line suffix."
            (cons file (and line (string-to-number line)))))))))
 
 (defun md-render--binary-file-p (file)
-  "Return non-nil when the start of FILE contains a NUL byte."
+  "Look for a NUL byte near the beginning of FILE and return non-nil if found."
   (and (file-readable-p file)
        (with-temp-buffer
          (set-buffer-multibyte nil)

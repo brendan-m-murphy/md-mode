@@ -1894,7 +1894,7 @@ Preserve rendered properties when Font Lock is disabled or restarted."
     (font-lock-default-unfontify-region begin end)))
 
 (defun md-mode--ensure-mode ()
-  "Signal a user error unless the current buffer uses `md-mode'."
+  "Require the current buffer to be in `md-mode'."
   (unless (derived-mode-p 'md-mode)
     (user-error "Not in md-mode")))
 

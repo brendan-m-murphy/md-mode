@@ -257,7 +257,7 @@ The result has no text properties."
     (apply #'concat (nreverse parts))))
 
 (defun md-render--deconstruct (text)
-  "Split TEXT into a list of (STRING FACES) runs.
+  "Split TEXT into (STRING FACES) pairs.
 Adjacent characters whose faces are `equal' share one run.  STRING has
 no properties and FACES is always a list."
   (let ((pos 0)
@@ -280,7 +280,7 @@ no properties and FACES is always a list."
   (text-property-not-all 0 (length text) 'face nil text))
 
 (defun md-render--action-map (command)
-  "Return a keymap that runs COMMAND on RET and on a mouse click.
+  "Bind RET and mouse clicks to COMMAND in a new keymap.
 Self-inserting keys are ignored so rendered text stays intact."
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") command)
@@ -335,7 +335,7 @@ endpoints are integers or markers.  The conses are shared."
         (lambda (a b) (< (car a) (car b)))))
 
 (defun md-render-in-avoid-range-p (start end avoid-ranges)
-  "Return the range of AVOID-RANGES that contains START to END, or nil.
+  "Find the range enclosing START to END in AVOID-RANGES, or return nil.
 AVOID-RANGES is a vector of non-overlapping ranges sorted as by
 `md-render-sort-ranges'.  Containment includes both endpoints."
   (when (and avoid-ranges (> (length avoid-ranges) 0))
@@ -359,7 +359,7 @@ AVOID-RANGES is a vector of non-overlapping ranges sorted as by
   (cons (copy-marker start) (copy-marker end)))
 
 (defun md-render--property-runs (property)
-  "Return (START . END) runs where PROPERTY is non-nil, in order."
+  "Return (START . END) ranges with non-nil PROPERTY, in order."
   (let ((pos (point-min))
         (runs nil))
     (while (< pos (point-max))

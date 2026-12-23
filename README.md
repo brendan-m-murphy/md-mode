@@ -15,6 +15,18 @@ It provides two views of the same buffer:
 - **Rendered view** removes the visible markup and presents a read-only,
   in-buffer rendering. `C-c C-v` returns to the exact editable source.
 
+## Inline preview in this fork
+
+This fork of [yibie/md-mode](https://github.com/yibie/md-mode) adds an
+opt-in Elisp parser for links and emphasis. The aim is to match Pandoc's
+inline behavior while keeping previews local and source positions intact.
+The original regexp renderer remains the default.
+
+Read the [architecture guide and diagram](docs/architecture/inline-preview.md)
+for the module boundaries, a worked example and instructions for trying
+this checkout. The [conformance report](test/inline-conformance.md) describes
+what the comparison measures and where the two previews differ.
+
 ## Demo
 
 ![Moving and promoting Markdown headings in md-mode](docs/demo.gif)
@@ -42,7 +54,7 @@ window is resized](https://github.com/yibie/md-mode/releases/download/v0.4.1/md-
 - **No required preview toolchain.** The core in-buffer renderer needs no
   Pandoc, browser, or external Markdown processor. Optional local tools add
   previews for LaTeX math, Mermaid, PlantUML, and Graphviz diagrams.
-- **Small and self-contained.** `md-mode` depends only on Emacs 29.1 or newer.
+- **Core dependencies.** Emacs 29.1 or newer and TextUI 0.7.0 or newer.
 
 ## Compared with markdown-mode
 
@@ -93,7 +105,8 @@ restricted server mode to limit external resource loading.
 
 ## Installation
 
-Install TextUI first, then `md-mode`, directly from the repositories:
+To test the fork, follow the [checkout instructions](docs/architecture/inline-preview.md#reviewing-changes).
+The examples below install upstream md-mode and TextUI.
 
 ```text
 M-x package-vc-install RET https://github.com/yibie/textui RET
@@ -188,9 +201,13 @@ punctuation and HTML character references. Named references load a bundled
 Elisp table on demand. Markdown inside HTML blocks and tag attributes
 stays literal while text between inline tags can still be styled.
 It hides delimiters with text properties so link and emphasis
-positions still refer to the original Markdown. It uses lightweight block
-boundaries and does not implement the full GFM grammar. For example, it
-treats each quoted line as a separate block.
+positions still refer to the original Markdown.
+
+The scanner tracks indentation in list items and footnotes, recognizes
+quoted fences and wrapped quoted paragraphs, and splits pipe tables at
+unescaped cell boundaries. It has no full block tree. Mixed list and
+quote nesting, unusual table layouts and image descriptions still need
+more coverage. Bare link destinations accept up to 32 nested parentheses.
 
 With Pandoc on PATH and Emacs built with libxml2, use
 `M-x md-mode-toggle-pandoc-preview` to compare against Pandoc's

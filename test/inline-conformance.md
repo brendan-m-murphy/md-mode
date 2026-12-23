@@ -59,8 +59,8 @@ block cases, three emphasis cases and two link cases. Of these, 19 removed
 unwanted formatting and three corrected the structure around genuine
 formatting.
 
-The block scanner operates on top-level lines. HTML nested in list items
-or block quotes remains limited by the existing container handling.
+The block scanner tracks list indentation and quote prefixes. Complex
+combinations of containers and HTML still need more coverage.
 
 ## Effect of reference definitions
 
@@ -105,6 +105,20 @@ The comparison uses Pandoc 3.5 on the fixture inputs. Outside the corpus,
 md-mode preserves explicit destinations such as `[www.example.org](notes.md)`
 even when Pandoc 3.5 takes the whole string after the opening bracket
 as a bare URL.
+
+## Whole documents and container boundaries
+
+The optional suite also compares both previews character by character
+on Pandoc's `MANUAL.txt`, `doc/filters.md`, `doc/lua-filters.md` and
+`doc/faqs.md`. These checks use the pinned Pandoc checkout below and
+are separate from the 803 examples. They compare inline properties and
+source preservation, without scoring block layout.
+
+The regular suite covers indented list and footnote content, wrapped
+quotes, code fences, pipe table cells, nested labels and ordered lists
+in wrapped prose. These cases can change while the snippet score stays
+constant. A depth test checks recovery from many unfinished link targets.
+Unescaped parentheses in a bare destination are limited to 32 levels.
 
 ## Where to improve
 
