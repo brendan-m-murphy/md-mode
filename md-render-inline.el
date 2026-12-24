@@ -284,7 +284,9 @@ with a leading `!', whose label may be empty."
 
 (defun md-render-elisp-inline ()
   "Style links and emphasis in the accessible source using Elisp."
-  (let ((spans (md-parse-inline)))
+  (let* ((parser (when (eq md-render-block-parser 'elisp)
+                   #'md-parse-block-fences))
+         (spans (md-parse-inline parser)))
     (with-silent-modifications
       (remove-text-properties (point-min) (point-max)
                               '(face nil font-lock-face nil keymap nil mouse-face nil))

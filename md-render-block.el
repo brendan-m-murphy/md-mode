@@ -272,9 +272,9 @@ CODE is returned unchanged when LANGUAGE has no major mode."
               'md-render-non-trimmable t
               'rear-nonsticky '(md-render-non-trimmable)))
 
-(defun md-render--source-block-label (language)
-  "Return the copy label for a source block in LANGUAGE."
-  (propertize (concat (if (string-empty-p language) "snippet" language)
+(defun md-render--source-block-label (language &optional prefix)
+  "Return a copy label for LANGUAGE including an optional container PREFIX."
+  (propertize (concat prefix (if (string-empty-p language) "snippet" language)
                       " " md-render-source-block-copy-symbol)
               'face 'md-render-source-block-language
               'mouse-face 'highlight
@@ -316,20 +316,46 @@ The match data then covers the closing line."
               :language language :highlight highlight))
           (goto-char body-start))))))
 
+(defun md-render--style-parsed-blocks (blocks highlight)
+  "Draw complete BLOCKS with optional syntax HIGHLIGHT using tracked bounds."
+  (dolist (block (reverse blocks))
+    (let* ((range (alist-get :block block))
+           (start (marker-position (alist-get :start range)))
+           (end (marker-position (alist-get :end range))))
+      ;; A media backend may already have replaced the fenced source.
+      (when (and (alist-get :complete block) (< start end)
+                 (not (get-text-property start 'md-render-frozen)))
+        (md-render--render-source-block
+         :open-start start :close-end end :logical-body (alist-get :body block)
+         :label-prefix
+         (let* ((node (alist-get :fence block))
+                (width (- (plist-get node :open) (plist-get node :start)))
+                (prefix (buffer-substring-no-properties start (+ start width))))
+           (replace-regexp-in-string ">" "┃" prefix))
+         :language (alist-get :language block) :highlight highlight)))))
+
 (cl-defun md-render--render-source-block
-    (&key open-start body-start close-start close-end language highlight)
+    (&key open-start body-start close-start close-end language highlight
+          logical-body label-prefix)
   "Turn one fenced block into a panel and return the end of its body.
 OPEN-START and BODY-START bound the opening fence line; CLOSE-START and
 CLOSE-END bound the closing one.  LANGUAGE labels the panel, and the
-body is fontified in its mode when HIGHLIGHT is non-nil."
+body is fontified in its mode when HIGHLIGHT is non-nil.  A parsed
+LOGICAL-BODY replaces the slice between BODY-START and CLOSE-START.
+Keep the container markers in LABEL-PREFIX outside the copyable body."
   (let* ((source (md-render-reconstruct open-start close-end))
-         (body-end (1- close-start))
-         (body (buffer-substring-no-properties body-start body-end))
+         (body (or logical-body
+                   (buffer-substring-no-properties body-start (1- close-start))))
          (styled (if highlight (md-render--highlight-code body language) body))
-         (carried (md-render--carry-properties body-start))
+         (carried (md-render--carry-properties (or body-start open-start)))
          (prefix md-render--source-block-prefix))
-    (delete-region close-start close-end)
-    (delete-region open-start body-start)
+    (if logical-body
+        (progn
+          (delete-region open-start close-end)
+          (goto-char open-start)
+          (insert body "\n"))
+      (delete-region close-start close-end)
+      (delete-region open-start body-start))
     (let* ((start open-start)
            (content-end (+ start (length body)))
            (panel-end (1+ content-end)))
@@ -345,7 +371,7 @@ body is fontified in its mode when HIGHLIGHT is non-nil."
                           wrap-prefix ,prefix))
       (goto-char start)
       (insert (md-render--source-block-vpad)
-              (md-render--source-block-label language)
+              (md-render--source-block-label language label-prefix)
               (md-render--source-block-vpad)
               (md-render--source-block-vpad))
       (let* ((header-end (point))

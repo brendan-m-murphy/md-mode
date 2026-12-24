@@ -228,6 +228,27 @@ unescaped cell boundaries. It has no full block tree. Mixed list and
 quote nesting, unusual table layouts and image descriptions still need
 more coverage. Bare link destinations accept up to 32 nested parentheses.
 
+### Experimental code fences
+
+The block parser is opt-in independently of the inline parser. In an
+editable md-mode buffer, evaluate the following with `M-:` and then
+toggle the preview.
+
+```elisp
+(setq-local md-render-block-parser 'elisp)
+```
+
+This recognizes backtick and tilde fences, including openers on list
+markers and inside block quotes. Code panels and the copy command use
+the logical body without container prefixes. The same bounds guide
+source folding, highlighting and heading navigation. Unclosed blocks
+stay protected in source form. Tables still use the original renderer.
+
+Use `(setq-local md-render-block-parser 'regexp)` to return to the
+default. See the [block report](test/block-conformance.md) for results.
+
+### Pandoc comparison
+
 With Pandoc on PATH and Emacs built with libxml2, use
 `M-x md-mode-toggle-pandoc-preview` to compare against Pandoc's
 `gfm+sourcepos` reader. Run it again to return to the selected native
@@ -531,6 +552,7 @@ The renderer is split by concern and built on TextUI:
 | --- | --- |
 | `md-render.el` | Entry points: `md-render-replace-markup`, `md-render-convert` |
 | `md-render-core.el` | Faces, options, protected ranges, render context, reconstruction, streaming watermark |
+| `md-parse-block.el` | Optional fence detection, container paths and source slices for code lines |
 | `md-parse-inline.el` | Pure Elisp parser returning source ranges for links and emphasis |
 | `md-parse-entities.el` | HTML named character references for link destinations |
 | `md-render-inline.el` | Emphasis, headings, inline code, links and source-range styling |

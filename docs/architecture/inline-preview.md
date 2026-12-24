@@ -16,6 +16,9 @@ set of rendering commands and one distribution.
 flowchart TD
     Source["Markdown buffer"] --> Mode["md-mode-render"]
     Mode --> Render["md-render-replace-markup"]
+    Render -->|Optional| Fences["md-parse-block-fences"]
+    Fences -->|Protected ranges| Parser
+    Fences -->|Code bodies and source bounds| Native
     Render --> Choice{"Inline parser"}
     Choice -->|Default| Regex["Original regexp passes"]
     Choice -->|Elisp| Parser["md-parse-inline"]
@@ -45,6 +48,7 @@ other native passes. The editable view still uses Font Lock.
 | Module | Responsibility |
 | --- | --- |
 | [md-mode.el](../../md-mode.el) | Choose the preview per buffer, switch views and attach table widgets. |
+| [md-parse-block.el](../../md-parse-block.el) | Parse fence nodes, list and quote parents, and logical code lines with source positions. |
 | [md-parse-inline.el](../../md-parse-inline.el) | Collect reference definitions and prose ranges, then resolve links and emphasis in the original buffer. |
 | [md-parse-entities.el](../../md-parse-entities.el) | Supply named HTML references on demand for link destinations. |
 | [md-render-pandoc.el](../../md-render-pandoc.el) | Run the optional Pandoc reader and convert HTML source positions to buffer positions. |
@@ -52,7 +56,22 @@ other native passes. The editable view still uses Font Lock.
 | [md-render-core.el](../../md-render-core.el) and [md-render.el](../../md-render.el) | Identify protected ranges, coordinate passes and reconstruct Markdown. |
 | [Blocks](../../md-render-block.el), [tables](../../md-render-table.el) and [media](../../md-render-media.el) | Present block content, lay out tables with TextUI and render images, math and diagrams. |
 
-### The parser contract
+### Shared fence nodes
+
+With `md-render-block-parser` set to `elisp`, `md-parse-block-fences`
+returns fence nodes in source order. A node records the original range,
+delimiter positions, language, enclosing quote markers and item widths.
+Each body line records an original slice and any spaces left by a split
+tab. The parser caches nodes per buffer until the text or accessible
+bounds change.
+
+The Elisp inline scanner skips these nodes. The renderer turns the same
+bounds into markers that follow edits by earlier passes. It uses the
+logical body for a panel or media backend and keeps the physical source
+for reconstruction. Source navigation and folding use the original
+positions. Other block types still have independent detectors.
+
+### The inline parser contract
 
 `(md-parse-inline)` reads the accessible portion of the current buffer.
 Its only dependencies for ordinary text are built-in Emacs libraries.
@@ -110,7 +129,7 @@ renderer’s fence and table spans. The suite also checks that switching
 back from either preview restores the original source on the issue
 examples. cmark-gfm runs only in the test suite.
 
-A future block parser could supply logical text and source ranges to
-both the inline parser and the existing renderers.
+Extending this pass to prose would let the scanner and renderer share
+logical text and source ranges for paragraphs, headings and tables.
 Keeping this interface independent of TextUI would also make a later
 library extraction possible if a second consumer needs it.

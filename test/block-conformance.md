@@ -1,7 +1,8 @@
 # Scanner and renderer checks against cmark-gfm
 
-The Elisp scanner agreed with cmark-gfm on prose grouping in **336 of 360
-upstream examples** (93.3%). Deliberately awkward combinations of blocks
+With default fence detection, the Elisp scanner agreed with cmark-gfm
+on prose grouping in **336 of 360 upstream examples** (93.3%).
+Deliberately awkward combinations of blocks
 were harder. In 4,096 generated documents, **62.8%** matched on grouping
 and **71.8%** matched on the formatting of marked words.
 
@@ -16,9 +17,9 @@ of inline behaviors.
 
 The scanner grouped prose correctly in all four examples from
 [issue #3](https://github.com/brendan-m-murphy/md-mode/issues/3).
-The renderer missed a fence or table in every one. Start with fences.
-When a list marker precedes the opener, the renderer can mistake the
-closing fence for a new opener and swallow the next heading.
+The default renderer missed a fence or table in every one. With
+`md-render-block-parser` set to `elisp`, list-marker, tilde and quoted
+fences all render correctly. The table without outer pipes still fails.
 
 The suite runs `md-render--source-blocks` and `md-render--find-tables`
 on unmodified source, excluding tables inside the detected fences.
@@ -27,16 +28,33 @@ type and coordinates. The denominator includes documents where either
 side found at least one of these blocks, including false positives.
 **Depth** checks nesting only among the position matches.
 
-| Corpus | Documents | Matching prose groups | Positions | Depth |
-|---|---:|---:|---:|---:|
-| Upstream | 360 | 336 | 35/60 | 32/35 |
-| Generated | 4,096 | 2,571 | 122/806 | 60/122 |
-| Issue examples and a working control | 5 | 5 | 1/5 | 1/1 |
-| Pandoc 3.5 manual and 19 guides | 20 | 20 | 10/13 | 10/10 |
+| Corpus | Documents | Default positions | Default depth | Elisp positions | Elisp depth |
+|---|---:|---:|---:|---:|---:|
+| Upstream | 360 | 35/60 | 32/35 | 47/58 | 47/47 |
+| Generated | 4,096 | 115/806 | 60/115 | 497/796 | 497/497 |
+| Issue examples and control | 5 | 1/5 | 1/1 | 4/5 | 4/4 |
+| Pandoc manual and 19 guides | 20 | 10/13 | 10/10 | 12/13 | 12/12 |
+
+Removing false positives changes the denominators. Among the 512
+generated fence documents, 497 contain fences according to cmark-gfm.
+The opt-in parser matches the locations and depths in all 497 and
+finds no fences in the other 15. Grouping improves from 401 to 464
+and formatting from 416 to 481. Across all generated families, the new
+totals are 2,634 for groups, 3,005 for styles and 2,592 for both.
+In a second run with seed 42, the parser matched all 1,964 documents
+with fences and found no extra fences across 16,384 generated inputs.
+The scanner tables below describe the default configuration.
+
+When a fence ends implicitly at the edge of a quote or list item,
+cmark-gfm can finalize it on the following line. The adapter caps its
+end at the enclosing block’s last position. For example, `spec:98`
+ends its quoted code on line 2, before the blank line. This correction
+removes seven apparent position matches from the previous default score
+of 122. Both modes use the same corrected reference.
 
 The reference adapter records every block in tree order with its type,
 depth, start and end lines, and inclusive byte columns. Top-level depth
-is zero. The renderer returns flat ranges. We trim leading indentation
+is zero. The default renderer returns flat ranges. We trim leading indentation
 and a terminal newline and compare the ordered spans for each type,
 then check depth separately. This gives the flat detector credit for
 finding a nested fence. Replay prints the reference tree for small
@@ -61,7 +79,8 @@ doesn't check the final layout or edits made by other preview passes.
 
 The [Pandoc sources](https://github.com/jgm/pandoc/tree/31e4fabbb29d302eb972d25ce4aa10dd26bfbadc)
 provide input. cmark-gfm supplies the expected interpretation throughout.
-Only three files have differing renderer spans.
+The default detector differs in three files. The opt-in parser clears
+all 17 fence differences. The 100 extra table spans remain unchanged.
 
 | Replay ID | File | Differences |
 |---|---|---|
@@ -188,6 +207,8 @@ or try a different seed and sample size without changing the baseline.
 
 ```sh
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'review 1)"
+sh test/run-block-conformance.sh --eval "(setq-default md-render-block-parser 'elisp)" \
+  --eval "(md-block-conformance-show 'review 1)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'pandoc 8)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'tables 7)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'spec 211)"
@@ -196,6 +217,11 @@ sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'quotes 5 42
 ```
 
 ## Reviewing changes
+
+The suite checks the default results against the recorded baseline.
+It then checks every opt-in fence span and depth against the live
+reference and reports any regressions from the default. Both inline
+previews must reconstruct all 512 generated fence inputs exactly.
 
 Each [baseline](block-baseline.txt) row starts with the family and
 first example number. Each character in a column represents one case.
