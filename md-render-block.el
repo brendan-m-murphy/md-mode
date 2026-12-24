@@ -322,7 +322,7 @@ The match data then covers the closing line."
 OPEN-START and BODY-START bound the opening fence line; CLOSE-START and
 CLOSE-END bound the closing one.  LANGUAGE labels the panel, and the
 body is fontified in its mode when HIGHLIGHT is non-nil."
-  (let* ((source (buffer-substring-no-properties open-start close-end))
+  (let* ((source (md-render-reconstruct open-start close-end))
          (body-end (1- close-start))
          (body (buffer-substring-no-properties body-start body-end))
          (styled (if highlight (md-render--highlight-code body language) body))
@@ -360,7 +360,9 @@ body is fontified in its mode when HIGHLIGHT is non-nil."
         (when carried
           (add-text-properties panel-end (point) carried))
         (put-text-property start (point) 'md-render-source "")
-        (put-text-property header-end content-end 'md-render-source source)
+        ;; Even an empty panel needs a character carrying its original source.
+        (put-text-property header-end (max (1+ header-end) content-end)
+                           'md-render-source source)
         content-end))))
 
 (defun md-render-source-block-at-point (&optional pos)

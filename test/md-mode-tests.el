@@ -1439,6 +1439,114 @@
     (should-not (buffer-modified-p))
     (should (equal (buffer-string) md-mode-tests--source))))
 
+(ert-deftest md-mode-render-round-trips-overlapping-markup ()
+  "Reconstruct source before the snapshot can mask a renderer failure."
+  (dolist (parser '(regexp elisp))
+    (dolist (source '("[![Build](https://x.io/b.svg)](https://x.io/ci)\n"
+                      "* Use `*.sln` files\n"
+                      "    # Not a heading\n"
+                      "```\n\n```\n"
+                      "<kbd>[</kbd>\n\n```elisp\nx\n```\n\n[ref](dest)\n"
+                      "```text {linenos}\nx\n```\n\n## Title\n\n```text\ny\n```\n"))
+      (ert-info ((format "Parser %s, input %S" parser source))
+        (with-temp-buffer
+          (insert source)
+          (md-mode)
+          (setq-local md-mode-inline-parser parser)
+          (set-buffer-modified-p nil)
+          (md-mode-render)
+          (when (string-prefix-p "[![Build]" source)
+            ;; Image rendering must run to reproduce the original loss.
+            (should-not (string-search "![Build]" (buffer-string))))
+          (should (equal source (md-render-reconstruct (point-min) (point-max))))
+          (md-mode-show-source)
+          (should (equal source (buffer-string)))
+          (should-not (buffer-modified-p)))))))
+
+(ert-deftest md-mode-render-respects-code-and-link-boundaries ()
+  "Keep literal punctuation separate from later links and emphasis."
+  (with-temp-buffer
+    (insert "* Use `*.sln` files\n\n<kbd>[</kbd>\n\n[read\nmore](dest)\n")
+    (md-mode)
+    (setq-local md-mode-inline-parser 'regexp)
+    (md-mode-render)
+    (should (equal (buffer-string)
+                   "* Use *.sln files\n\n<kbd>[</kbd>\n\nread\nmore\n"))
+    (goto-char (point-min))
+    (search-forward "read")
+    (should (equal (md-render-link-url-at-point) "dest"))))
+
+(ert-deftest md-mode-render-replacement-spans-partial-source-runs ()
+  "Store both touched runs just once across a second replacement."
+  (with-temp-buffer
+    (insert (propertize "abc" 'md-render-source "*abc*") " and "
+            (propertize "def" 'md-render-source "**def**"))
+    (md-render--replace-markup 2 11 "X")
+    (should (equal (buffer-string) "aXf"))
+    (should (equal (md-render-reconstruct (point-min) (point-max))
+                   "*abc* and **def**"))))
+
+(ert-deftest md-mode-render-restores-snapshot-after-bad-reconstruction ()
+  "Warn and recover exact text even when source mapping fails."
+  (dolist (bad-source '("" "duplicate duplicate" 42))
+    (with-temp-buffer
+      (let ((source "# Title\n\nHello λ") warned)
+        (insert source)
+        (md-mode)
+        (set-buffer-modified-p nil)
+        (md-mode-render)
+        (goto-char (point-min))
+        (with-silent-modifications
+          (put-text-property (point-min) (point-max)
+                             'md-render-source bad-source))
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (type &rest _) (setq warned type))))
+          (md-mode-show-source))
+        (should (eq warned 'md-mode))
+        (should (equal (buffer-string) source))
+        (should-not md-mode--source-snapshot)
+        (should-not (buffer-modified-p))))))
+
+(ert-deftest md-mode-render-rolls-back-on-error ()
+  "Keep unsaved edits and point when a renderer fails midway."
+  (with-temp-buffer
+    (insert md-mode-tests--source)
+    (md-mode)
+    (goto-char 5)
+    (cl-letf (((symbol-function 'md-render-replace-markup)
+               (lambda (&rest _) (erase-buffer) (error "Render failed"))))
+      (should-error (md-mode-render)))
+    (should (equal (buffer-string) md-mode-tests--source))
+    (should (buffer-modified-p))
+    (should (= (point) 5))
+    (should-not buffer-read-only)
+    (should-not md-mode--source-snapshot)
+    (should-not md-mode--rendered-p)))
+
+(ert-deftest md-mode-save-recovers-unsaved-source-from-preview ()
+  "Write the latest edits even if the preview loses source properties."
+  (let ((file (make-temp-file "md-mode-snapshot-" nil ".md"))
+        (source "# Unsaved edits\n"))
+    (unwind-protect
+        (with-temp-buffer
+          (set-visited-file-name file)
+          (md-mode)
+          (insert source)
+          (md-mode-render)
+          (with-silent-modifications
+            (remove-text-properties (point-min) (point-max)
+                                    '(md-render-source nil)))
+          (cl-letf (((symbol-function 'display-warning) #'ignore))
+            (basic-save-buffer))
+          (should md-mode--rendered-p)
+          (should-not (buffer-modified-p))
+          (should (equal source (with-temp-buffer
+                                  (insert-file-contents file)
+                                  (buffer-string))))
+          (md-mode-show-source)
+          (should (equal source (buffer-string))))
+      (delete-file file))))
+
 (ert-deftest md-mode-render-embeds-table-as-one-widget-with-body-text ()
   (with-temp-buffer
     (let ((source (concat "Before.\n\n"
@@ -2212,6 +2320,45 @@ always overstates the usable width."
         (md-mode-show-source)
         (should (equal (buffer-string) source))))))
 
+(ert-deftest md-mode-linked-badges-follow-outer-link ()
+  "Follow the enclosing link on both a displayed badge and its fallback."
+  (dolist (parser '(regexp elisp))
+    (dolist (alt '("Build" ""))
+      (dolist (displayed '(nil t))
+        (ert-info ((format "%s, alt %S, displayed %S" parser alt displayed))
+          (with-temp-buffer
+            (let* ((url "https://x.io/b.svg")
+                   (target "https://x.io/ci")
+                   (source (format "[![%s](%s)](%s)\n" alt url target))
+                   (image '(image :type svg :fake t))
+                   opened)
+              (insert source)
+              (md-mode)
+              (setq-local md-mode-inline-parser parser)
+              (cl-letf (((symbol-function 'md-render--resolve-image-url)
+                         (lambda (&rest _) (and displayed "badge.svg")))
+                        ((symbol-function 'md-render--displayable-image-p)
+                         #'identity)
+                        ((symbol-function 'md-render--file-image)
+                         (lambda (_file) image))
+                        ((symbol-function 'browse-url)
+                         (lambda (dest &rest _) (setq opened dest)))
+                        ((symbol-function 'find-file)
+                         (lambda (file &rest _) (setq opened file))))
+                (md-mode-render)
+                (goto-char (point-min))
+                (search-forward (cond ((not (string-empty-p alt)) alt)
+                                      (displayed " ")
+                                      (t url)))
+                (goto-char (match-beginning 0))
+                (should (equal (get-text-property (point) 'display)
+                               (and displayed image)))
+                (should (equal (md-render-link-url-at-point) target))
+                (call-interactively (key-binding (kbd "RET")))
+                (should (equal opened target))
+                (md-mode-show-source)
+                (should (equal (buffer-string) source))))))))))
+
 (ert-deftest md-mode-renders-relative-image-and-restores-source ()
   (let* ((directory (make-temp-file "md-mode-image-" t))
          (default-directory (file-name-as-directory directory))
@@ -2399,6 +2546,45 @@ always overstates the usable width."
                              (buffer-string))
                            (concat source "x\n"))))
         (delete-file file)))))
+
+(ert-deftest md-mode-auto-save-preserves-source-and-preview ()
+  "Write unsaved Markdown to the recovery file without leaving preview."
+  (let ((file (make-temp-file "md-mode-auto-save-"))
+        (source "# Title\n\n*em* and **bold** λ\n"))
+    (unwind-protect
+        (dolist (formats '(t nil (plain)))
+          (with-temp-buffer
+            (md-mode)
+            (setq-local buffer-auto-save-file-name file
+                        buffer-auto-save-file-format formats
+                        buffer-file-format '(md-test)
+                        format-alist
+                        (cons `(md-test nil nil nil
+                                        ,(lambda (beg _end _buffer)
+                                           (goto-char beg)
+                                           (insert "encoded ")
+                                           (point-max))
+                                        t)
+                              format-alist))
+            (insert source)
+            (md-mode-render)
+            (let ((preview (buffer-string))
+                  (position (point)))
+              (should-not (equal preview source))
+              (do-auto-save t t)
+              (should (equal (if (eq formats t) (concat "encoded " source) source)
+                             (with-temp-buffer
+                               (insert-file-contents file)
+                               (buffer-string))))
+              (should md-mode--rendered-p)
+              (should (buffer-modified-p))
+              (should buffer-read-only)
+              (should (= (point) position))
+              (should (equal-including-properties (buffer-string) preview)))
+            (md-mode-show-source)
+            (should (equal buffer-auto-save-file-format formats))
+            (should (equal (buffer-string) source))))
+      (delete-file file))))
 
 (ert-deftest md-mode-background-save-preserves-rendered-view ()
   (let ((file (make-temp-file "md-mode-background-save-" nil ".md"))
