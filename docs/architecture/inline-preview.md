@@ -16,8 +16,9 @@ set of rendering commands and one distribution.
 flowchart TD
     Source["Markdown buffer"] --> Mode["md-mode-render"]
     Mode --> Render["md-render-replace-markup"]
-    Render -->|Optional| Fences["md-parse-block-fences"]
-    Fences -->|Protected ranges| Parser
+    Render -->|Opt-in| Blocks["md-parse-block-document"]
+    Blocks -->|Paragraph slices and definitions| Parser
+    Blocks -->|Fence index| Fences["md-parse-block-fences"]
     Fences -->|Code bodies and source bounds| Native
     Render --> Choice{"Inline parser"}
     Choice -->|Default| Regex["Original regexp passes"]
@@ -48,28 +49,35 @@ other native passes. The editable view still uses Font Lock.
 | Module | Responsibility |
 | --- | --- |
 | [md-mode.el](../../md-mode.el) | Choose the preview per buffer, switch views and attach table widgets. |
-| [md-parse-block.el](../../md-parse-block.el) | Parse fence nodes, list and quote parents, and logical code lines with source positions. |
-| [md-parse-inline.el](../../md-parse-inline.el) | Collect reference definitions and prose ranges, then resolve links and emphasis in the original buffer. |
+| [md-parse-block.el](../../md-parse-block.el) | Track ordered containers and collect prose, reference definitions and fences with source positions. |
+| [md-parse-inline.el](../../md-parse-inline.el) | Resolve links and emphasis, map logical spans to source positions and retain the default scanner. |
 | [md-parse-entities.el](../../md-parse-entities.el) | Supply named HTML references on demand for link destinations. |
 | [md-render-pandoc.el](../../md-render-pandoc.el) | Run the optional Pandoc reader and convert HTML source positions to buffer positions. |
 | [md-render-inline.el](../../md-render-inline.el) | Apply faces, hide delimiters and make links clickable. Also own the original regexp passes. |
 | [md-render-core.el](../../md-render-core.el) and [md-render.el](../../md-render.el) | Identify protected ranges, coordinate passes and reconstruct Markdown. |
 | [Blocks](../../md-render-block.el), [tables](../../md-render-table.el) and [media](../../md-render-media.el) | Present block content, lay out tables with TextUI and render images, math and diagrams. |
 
-### Shared fence nodes
+### Shared block pass
 
-With `md-render-block-parser` set to `elisp`, `md-parse-block-fences`
-returns fence nodes in source order. A node records the original range,
-delimiter positions, language, enclosing quote markers and item widths.
-Each body line records an original slice and any spaces left by a split
-tab. The parser caches nodes per buffer until the text or accessible
-bounds change.
+With `md-render-block-parser` set to `elisp`, `md-parse-block-document`
+caches one document per character tick and accessible region. The pass
+continues open containers, opens new ones and records each line. Its
+`:nodes` list holds paragraphs, headings, cells and fences in source
+order. The `:fences` index points at the same fence nodes. Each node
+stores its ordered `:parents` path and `:lines` of `(begin end padding)`
+slices. A quote uses the symbol `quote` and an item uses its width.
 
-The Elisp inline scanner skips these nodes. The renderer turns the same
-bounds into markers that follow edits by earlier passes. It uses the
-logical body for a panel or media backend and keeps the physical source
-for reconstruction. Source navigation and folding use the original
-positions. Other block types still have independent detectors.
+For example, `1. > - *a` followed by `   >   b*` has the parent path
+`(3 quote 2)`. Its logical text is `*a\nb*`. A lazy continuation
+can omit a marker while still contributing a line to the same paragraph.
+Closing a paragraph collects leading definitions into `:references`.
+The second pass can then resolve forward links with the first matching
+definition.
+
+The renderer uses the logical fence body for a panel or media backend
+and keeps the physical source for reconstruction. Source navigation
+and folding use the same original positions. Table layout still detects
+rows independently.
 
 ### The inline parser contract
 
@@ -92,6 +100,19 @@ The renderer styles the word **go** and attaches the target
 `docs` to the visible characters. Neither the parser nor the inline
 styler deletes the delimiters. Other native passes can replace markup
 and store its original text for reconstruction.
+
+Pass `'regexp` or omit the argument for the default scanner. Pass
+`'elisp` for the shared block parser. The earlier `#'md-parse-block-fences`
+argument still selects `'elisp`. Custom fence callbacks are no longer
+supported.
+
+With `(md-parse-inline 'elisp)`, contiguous paragraphs are parsed in
+place. For disjoint slices, the parser assembles logical text in a
+temporary buffer. A text property on each copied line records the offset
+back to the source buffer. The parser splits each span at these offsets
+before returning it. A slice containing only a hidden link destination
+has equal `left` and `right`. Prefixes receive no inline styling,
+click targets or hidden text.
 
 The scanner recognizes bare URLs while reading the paragraph. It skips
 them inside open square brackets. For email, it records each candidate
@@ -118,10 +139,10 @@ to inspect the original text.
 
 ## Scope and next steps
 
-The current scanner tracks enough list indentation, quote depth, fences
-and table boundaries to find prose. It returns no block tree. The
-comparison measures links, italics, bold and strikethrough. It cannot
-establish full CommonMark or GFM compliance.
+The opt-in pass records ordered paths for each leaf. A full tree with
+explicit list and quote nodes is still future work. The comparison
+measures links, italics, bold and strikethrough. It cannot establish
+full CommonMark or GFM compliance.
 
 Use the [cmark-gfm block suite](../../test/block-conformance.md) to
 review prose ranges, formatting on generated documents and the
@@ -129,7 +150,7 @@ renderer’s fence and table spans. The suite also checks that switching
 back from either preview restores the original source on the issue
 examples. cmark-gfm runs only in the test suite.
 
-Extending this pass to prose would let the scanner and renderer share
-logical text and source ranges for paragraphs, headings and tables.
+The next step is to group cells into table nodes and use their source
+bounds for the renderer, including tables with omitted outer pipes.
 Keeping this interface independent of TextUI would also make a later
 library extraction possible if a second consumer needs it.

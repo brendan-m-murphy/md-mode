@@ -1,21 +1,23 @@
-;;; md-parse-block.el --- Locate fenced Markdown blocks -*- lexical-binding: t; -*-
+;;; md-parse-block.el --- Locate Markdown paragraphs and fences -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; The first block pass returns fence nodes in source order.  Keep
-;; container indentation separate from fence indentation.  Each body
-;; line maps back to source even when a quote or list prefix is removed.
+;; Resolve container prefixes once for inline parsing and fence rendering.
+;; Record the physical source slices of each logical line so styling never
+;; has to consume a list marker or a block quote prefix.
 
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
+(require 'rx)
 (require 'md-parse-inline)
 (require 'subr-x)
 
 (defvar-local md-parse-block--cache nil
-  "Cached fence nodes for the last character tick and restriction.")
+  "Cached document for the last character tick and restriction.")
 
 (defun md-parse-block--indent (width)
   "Consume up to WIDTH columns and return the unused part of a split tab."
@@ -77,12 +79,17 @@ Leave point at the first line outside the block."
     (list :type 'fence :start start :open open :close close :end (point)
           :parents parents :language language :lines (nreverse lines))))
 
-(defun md-parse-block--lazy-p ()
-  "Check whether unmarked text can continue the current paragraph."
+(defun md-parse-block--lazy-p (base)
+  "Check whether text missing a container prefix can continue at BASE."
   (save-excursion
     (skip-chars-forward " \t")
-    (not (or (eolp) (eq (char-after) ?>)
-             (md-parse-inline--interrupts-item-p)))))
+    (and (not (eolp))
+         (or (>= (- (current-column) base) 4)
+             ;; A Setext underline needs all its container markers.
+             (looking-at-p (rx (+ "=") (* blank) line-end))
+             (not (or (eq (char-after) ?>)
+                      (md-parse-inline--html-block nil)
+                      (md-parse-inline--interrupts-item-p)))))))
 
 (defun md-parse-block--open (base paragraph)
   "Consume new containers relative to BASE, possibly interrupting PARAGRAPH.
@@ -103,61 +110,178 @@ Return the new parents and residual indentation at the next token."
              (setq item (md-parse-inline--item-indent paragraph)))
         ;; An empty marker has one implicit column of padding.
         (when (and (eolp) (memq (char-before) '(?- ?+ ?* ?. ?\))))
-          (cl-incf item))
-        (push (- item base) added)
-        (setq base item))
+          (cl-incf (cdr item)))
+        (push (- (cdr item) base) added)
+        (setq base (car item)))
        (t (setq done t)))
       (setq paragraph nil))
     (cons (nreverse added) indent)))
 
-(defun md-parse-block--scan ()
-  "Return fence nodes in the accessible source."
-  (goto-char (point-min))
-  (let ((tab-width 4) (case-fold-search t) parents paragraph html blocks)
-    (while (not (eobp))
-      (pcase-let* ((`(,rest . ,extra) (md-parse-block--continue parents))
-                   (base (- (current-column) extra))
-                   (indent 0))
-        (when (and rest (not (and paragraph (md-parse-block--lazy-p))))
-          (setq parents (butlast parents (length rest))
-                html nil paragraph nil))
-        (if html
-            (skip-chars-forward " \t")
-          (pcase-let ((`(,added . ,offset) (md-parse-block--open base paragraph)))
-            (setq indent offset)
-            (when added
-              (setq parents (append parents added) paragraph nil))))
-        (cond
-         ((and (not html) (< indent 4)
-               (looking-at md-parse-inline--fence-opener))
-          (push (md-parse-block--read-fence parents indent) blocks)
-          (setq paragraph nil))
-         (t
-          (when (and (not html) (< indent 4))
-            (setq html (md-parse-inline--html-block paragraph)))
-          (setq paragraph (and (not html) (not (eolp))
-                               (or paragraph (< indent 4))
-                               (not (looking-at-p md-parse-inline--heading-or-break))))
-          (when (and html (or (and (eolp) (equal html "^[ \t]*$"))
-                              (re-search-forward html (pos-eol) t)))
-            (setq html nil))
-          (forward-line)))))
-    (nreverse blocks)))
+(defun md-parse-block--definitions (lines references)
+  "Read leading definitions from LINES into REFERENCES and return prose."
+  (if (not (eq (char-after (caar lines)) ?\[))
+      lines
+    (let ((text (md-parse-block-body (list :lines lines))))
+      (with-temp-buffer
+        (insert text)
+        (goto-char (point-min))
+        (while-let ((end (md-parse-inline--read-definition references nil t)))
+          (goto-char end)
+          (forward-line))
+        (if (eobp) nil (nthcdr (1- (line-number-at-pos)) lines))))))
 
-(defun md-parse-block-fences ()
-  "Return read-only fence nodes in the accessible buffer, in source order.
-Each node has physical bounds :start and :end (exclusive), delimiter
-positions :open and :close (nil for an unclosed block), :language,
-:parents and logical :lines.  Parents are quote symbols or list item
-widths, outermost first.  Lines are (BEGIN END PADDING) source slices."
+(defun md-parse-block--leaf (type parents lines)
+  "Build a leaf of TYPE under PARENTS, spanning the source of LINES."
+  (list :type type :parents parents :lines lines
+        :start (caar lines) :end (cadar (last lines))))
+
+(defun md-parse-block--row ()
+  "Split the current line at unescaped pipes, retaining empty cells."
+  (save-excursion
+    (let ((end (pos-eol)) cells)
+      (when (eq (char-after) ?|) (forward-char))
+      (let ((start (point)))
+        (while (re-search-forward (rx (or (seq "\\" nonl) "|")) end t)
+          (when (eq (char-after (match-beginning 0)) ?|)
+            (push (cons start (match-beginning 0)) cells)
+            (setq start (point))))
+        (unless (and cells (looking-at-p (rx (* blank) line-end)))
+          (push (cons start end) cells)))
+      (nreverse cells))))
+
+(defun md-parse-block--table-header (line)
+  "Return the cells of LINE if the current delimiter row matches it."
+  (when (and (looking-at-p (rx (any "|:-") (* (any "|: \t-")) line-end))
+             (save-excursion (search-forward "|" (pos-eol) t)))
+    (let ((columns (md-parse-block--row)))
+      (when (cl-every (pcase-lambda (`(,start . ,end))
+                        (string-match-p
+                         (rx string-start (* blank) (opt ":") (+ "-")
+                             (opt ":") (* blank) string-end)
+                         (buffer-substring-no-properties start end)))
+                      columns)
+        (save-excursion
+          (goto-char (car line))
+          (let ((header (md-parse-block--row)))
+            (and (= (length header) (length columns)) header)))))))
+
+(defun md-parse-block--scan ()
+  "Collect paragraphs, headings, cells, fences and reference definitions."
+  (goto-char (point-min))
+  (let ((tab-width 4) (case-fold-search t)
+        (references (make-hash-table :test #'equal))
+        parents paragraph html table blocks fences empty-item)
+    (cl-labels
+     ((flush (&optional type)
+        (when paragraph
+          (let ((lines (md-parse-block--definitions
+                        (nreverse paragraph) references)))
+            (when lines
+              (push (md-parse-block--leaf (or type 'paragraph) parents lines)
+                    blocks)))
+          (setq paragraph nil)))
+      (cells (row)
+        (dolist (range row)
+          (push (md-parse-block--leaf
+                 'cell parents (list (list (car range) (cdr range) 0)))
+                blocks))))
+     (while (not (eobp))
+       (pcase-let* ((`(,rest . ,extra) (md-parse-block--continue parents))
+                    (base (- (current-column) extra))
+                    (lazy (and rest paragraph (md-parse-block--lazy-p base)))
+                    (indent 0)
+                    (header nil))
+         (when (and empty-item (not rest) (looking-at-p (rx (* blank) line-end)))
+           (setq parents (butlast parents)))
+         (setq empty-item nil)
+         (when (and rest (not lazy))
+           (flush)
+           (setq parents (butlast parents (length rest))
+                 html nil table nil))
+         ;; Keep the old path until any paragraph under it has closed.
+         (if html
+             (skip-chars-forward " \t")
+           (pcase-let ((`(,added . ,offset) (md-parse-block--open base paragraph)))
+             (setq indent offset)
+             (when added
+               (flush)
+               (setq parents (append parents added)
+                     empty-item (and (eolp) (numberp (car (last added))))
+                     table nil))))
+         (when (and table
+                    (or (eolp) (looking-at-p md-parse-inline--heading-or-break)))
+           (setq table nil))
+         (cond
+          ((and (not html) (< indent 4)
+                (looking-at md-parse-inline--fence-opener))
+           (let ((node (md-parse-block--read-fence parents indent)))
+             (flush)
+             (setq table nil)
+             (push node fences)
+             (push node blocks)))
+          (t
+           (when (and (not html) (< indent 4))
+             (setq html (md-parse-inline--html-block paragraph)))
+           (cond
+            (html
+             (flush)
+             (setq table nil)
+             (when (or (and (eolp) (equal html "^[ \t]*$"))
+                       (re-search-forward html (pos-eol) t))
+               (setq html nil)))
+            ((or (eolp) (and (not paragraph) (>= indent 4))) (flush))
+            ((and paragraph (not lazy) (< indent 4)
+                  (setq header (md-parse-block--table-header (car paragraph))))
+             ;; Only the immediately preceding line is the table header.
+             (pop paragraph)
+             (flush)
+             (setq table (length header))
+             (cells header))
+            (table
+             (let ((row (md-parse-block--row)))
+               (cells (seq-take row table))))
+            ((and paragraph (not lazy) (< indent 4)
+                  (looking-at-p (rx (or (+ "=") (+ "-")) (* blank) line-end)))
+             (flush 'heading))
+            ((and (< indent 4) (not (eq (char-after) ?=))
+                  (looking-at-p md-parse-inline--heading-or-break))
+             (flush)
+             (when (eq (char-after) ?#)
+               (push (md-parse-block--leaf
+                      'heading parents (list (list (point) (pos-eol) 0)))
+                     blocks)))
+            (t
+             (when (and (not paragraph) (integerp (car (last parents)))
+                        (looking-at (rx "[" (any " xX") "]" blank)))
+               (goto-char (match-end 0)))
+             (push (list (point) (pos-eol) 0) paragraph)))
+           (forward-line)))))
+     (flush))
+    (list :nodes (nreverse blocks) :fences (nreverse fences)
+          :references references)))
+
+(defun md-parse-block-document ()
+  "Return the cached Markdown document for the accessible region.
+Treat the result as read-only.  The :nodes list holds paragraphs, headings,
+cells and fences in source order.  The :fences index shares the same nodes.
+The :references table contains the first definition of each normalized key.
+Each node records :type, :start, :end, :parents and logical :lines.
+Parents are quote symbols or item widths, outermost first.  Each line
+is a (BEGIN END PADDING) source slice with an exclusive end position."
   (let ((key (list (buffer-chars-modified-tick) (point-min) (point-max))))
     (unless (equal key (car md-parse-block--cache))
       (setq md-parse-block--cache
             (cons key (save-excursion (save-match-data (md-parse-block--scan))))))
     (cdr md-parse-block--cache)))
 
+(defun md-parse-block-fences ()
+  "Return read-only fence nodes in the accessible buffer, in source order.
+In addition to the fields in `md-parse-block-document', each fence has
+delimiter positions :open and :close (nil if unclosed) and :language."
+  (plist-get (md-parse-block-document) :fences))
+
 (defun md-parse-block-body (node)
-  "Return the logical code in NODE without container prefixes."
+  "Return the logical text in NODE without container prefixes."
   (mapconcat (pcase-lambda (`(,begin ,end ,padding))
                (concat (make-string padding ?\s)
                        (buffer-substring-no-properties begin end)))

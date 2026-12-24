@@ -13,6 +13,7 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'md-parse-inline)
+(require 'md-parse-block)
 (require 'md-mode)
 (require 'subr-x)
 
@@ -223,18 +224,23 @@ The renderer includes leading indentation and, for fences, a newline."
   (with-temp-buffer
     (insert source)
     (let* ((case-fold-search t)
-           (parser (when (eq md-render-block-parser 'elisp)
-                     #'md-parse-block-fences))
-           (ranges (md-parse-inline--blocks (make-hash-table :test #'equal)
-                                            parser))
+           (parsed (eq md-render-block-parser 'elisp))
            (groups
-            (cl-loop for (begin . end) in ranges
-                     for tokens = (md-block-conformance--tokens
-                                   (buffer-substring begin end) probes)
-                     when tokens collect tokens))
+            (if parsed
+                (cl-loop for node in (plist-get (md-parse-block-document) :nodes)
+                         unless (eq (plist-get node :type) 'fence)
+                         when (md-block-conformance--tokens
+                               (md-parse-block-body node) probes)
+                         collect it)
+              (cl-loop for (begin . end) in (md-parse-inline--blocks
+                                             (make-hash-table :test #'equal))
+                       for tokens = (md-block-conformance--tokens
+                                     (buffer-substring begin end) probes)
+                       when tokens collect tokens)))
            (styles
             (when probes
-              (cl-loop for (kind _ left right _ url) in (md-parse-inline parser)
+              (cl-loop for (kind _ left right _ url)
+                       in (md-parse-inline md-render-block-parser)
                        append (md-block-conformance--styles
                                (symbol-name kind) url
                                (buffer-substring left right))))))
@@ -445,7 +451,7 @@ Return the per-case scores without updating the checked-in baseline."
     (buffer-string)))
 
 (defun md-block-conformance-dump ()
-  "Print the default baseline to stdout for review."
+  "Print the selected parser's baseline to stdout for review."
   (princ (md-block-conformance--baseline (md-block-conformance--scores 1 512))))
 
 (ert-deftest md-block-conformance-reference ()
@@ -722,10 +728,18 @@ alone clears the missing entry without introducing a new failure."
              (unless (equal (md-block-conformance--spans expected "fence")
                             (md-block-conformance--spans actual "fence"))
                (push (format "%s:%d" (car case) (cadr case)) mismatches))))))
-    (princ "\nOpt-in Elisp fences\n")
+    (princ "\nOpt-in Elisp blocks\n")
     (md-block-conformance--summary scores)
-    (md-block-conformance--changes
-     baseline (md-block-conformance--baseline scores) t)
+    (let ((actual (md-block-conformance--baseline scores))
+          (previous (with-temp-buffer
+                      (insert-file-contents
+                       (expand-file-name "block-elisp-baseline.txt"
+                                         md-block-conformance--directory))
+                      (buffer-string))))
+      (md-block-conformance--changes baseline actual t)
+      (unless (equal previous actual)
+        (princ (md-block-conformance--changes previous actual))
+        (ert-fail "Opt-in block baseline changed")))
     (when mismatches
       (ert-fail (concat "Fence mismatches in "
                         (string-join (nreverse mismatches) ", "))))))

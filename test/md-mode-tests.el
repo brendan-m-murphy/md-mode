@@ -10,6 +10,7 @@
 
 (require 'cl-lib)
 (require 'ert)
+(require 'md-parse-block)
 
 (load-file (expand-file-name "../md-mode.el"
                              (file-name-directory
@@ -935,6 +936,152 @@
         (should (md-mode-tests--has-face-p "after" 'md-render-link))
         (md-mode-show-source)
         (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-paragraph-container-order ()
+  "Keep lazy continuations and alternating item and quote parents."
+  (pcase-dolist (`(,source ,parents ,body ,first ,second)
+                 '(("- > *a\n  > b*\n" (2 quote) "*a\nb*" "a" "b")
+                   ("> a *b\nc* d\n" (quote) "a *b\nc* d" "b" "c")
+                   ("1. > - *a\n   >   b*\n" (3 quote 2) "*a\nb*" "a" "b")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+      (pcase-let ((`(,node) (plist-get (md-parse-block-document) :nodes)))
+        (should (eq (plist-get node :type) 'paragraph))
+        (should (equal (plist-get node :parents) parents))
+        (should (equal (md-parse-block-body node) body)))
+      (md-mode-render)
+      (should (md-mode-tests--has-face-p first 'md-render-italic))
+      (should (md-mode-tests--has-face-p second 'md-render-italic))
+      (goto-char (point-min))
+      (while (search-forward ">" nil t)
+        (let ((marker (1- (point))))
+          (should-not (memq 'md-render-italic
+                            (ensure-list (get-text-property marker 'face))))
+          (should-not (equal "" (get-text-property marker 'display)))))
+      (should (equal source (md-render-reconstruct (point-min) (point-max))))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-mode-paragraph-link-slices ()
+  "Keep quote markers visible and unlinked inside labels and destinations."
+  (with-temp-buffer
+    (let ((source "> [α\n> β](\n> /guide)\n"))
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+      (md-mode-render)
+      (goto-char (point-min))
+      (while (search-forward ">" nil t)
+        (let ((marker (1- (point))))
+          (should (equal "┃" (get-text-property marker 'display)))
+          (should-not (md-render-link-url-at-point marker))
+          (should-not (get-text-property marker 'keymap))))
+      (dolist (text '("α" "β"))
+        (goto-char (point-min))
+        (search-forward text)
+        (should (equal (md-render-link-url-at-point (1- (point))) "/guide")))
+      (search-forward "/guide")
+      (should (equal "" (get-text-property (1- (point)) 'display)))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-mode-paragraph-reference-definitions ()
+  "Resolve a forward reference after removing all nested prefixes."
+  (with-temp-buffer
+    (insert "- > [go][a b]\n\n- > [A\n  > B]:\n  > <guide?a&amp;b>\n"
+            "  > \"*title*\"\n  > *after*\n\n[a b]: /later\n")
+    (let ((spans (md-parse-inline 'elisp)))
+      (should (equal (mapcar #'car spans) '(link em)))
+      (should (equal (nth 5 (car spans)) "guide?a&b"))
+      (pcase-let ((`(,_ ,_ ,left ,right . ,_) (cadr spans)))
+        (should (equal (buffer-substring left right) "after"))))))
+
+(ert-deftest md-mode-paragraph-boundaries ()
+  "Keep formatting and reference definitions inside one paragraph."
+  (dolist (source '("> *a\n>\n> b*\n" "- *a\n- b*\n" "> *a\n# b*\n"
+                    "> *a\n> ~~~\n> b*\n> ~~~\n"
+                    "> [x][r]\n\n> [r]:\n> ~~~\n> /hidden\n> ~~~\n"
+                    "> *a | b*\n> --- | ---\n> *c | d*\n"))
+    (with-temp-buffer
+      (insert source)
+      (should-not (md-parse-inline 'elisp))))
+  (with-temp-buffer
+    (insert "intro *a\nb* | c\n|---|\n")
+    (should (equal (mapcar #'car (md-parse-inline 'elisp)) '(em)))))
+
+(ert-deftest md-mode-paragraph-lazy-table-delimiter ()
+  "Require the delimiter row to continue every container of its header."
+  (pcase-dolist (`(,header ,missing ,complete)
+                 '(("> " "" "> ") ("- " "" "  ") ("- > " "  " "  > ")))
+    (with-temp-buffer
+      (let ((source (concat header "*a | b*\n" missing "---|---\n")))
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+        (should (equal (mapcar #'car (md-parse-inline 'elisp)) '(em)))
+        (md-mode-render)
+        (should (md-mode-tests--has-face-p "a | b" 'md-render-italic))
+        (should (equal source (md-render-reconstruct (point-min) (point-max))))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))
+    (with-temp-buffer
+      (insert header "*a | b*\n" complete "---|---\n")
+      (should-not (md-parse-inline 'elisp)))))
+
+(ert-deftest md-mode-paragraph-footnote-indentation ()
+  "Measure the first line from the text and continuations from the marker."
+  (dolist (parser '(regexp elisp))
+    (dolist (marker '("[^10]: " "[^100]: " "[^note]: " "[^n]:    " "[^n]:\t"))
+      (with-temp-buffer
+        (insert marker "see *this* and [that](/u)\n\n    *continued*\n\n"
+                "        *code*\n\n-     *also code*\n")
+        (let ((spans (seq-sort-by #'cadr #'< (md-parse-inline parser))))
+          (should (equal (mapcar #'car spans) '(em link em)))
+          (should (equal (nth 5 (cadr spans)) "/u"))
+          (should (equal (mapcar (lambda (span)
+                                   (buffer-substring (nth 2 span) (nth 3 span)))
+                                 spans)
+                         '("this" "that" "continued"))))
+        (let ((source (buffer-string)))
+          (md-mode)
+          (setq-local md-render-block-parser parser md-mode-inline-parser 'elisp)
+          (md-mode-render)
+          (should (md-mode-tests--has-face-p "this" 'md-render-italic))
+          (goto-char (point-min))
+          (search-forward "that")
+          (should (equal "/u" (md-render-link-url-at-point (1- (point)))))
+          (should (equal source (md-render-reconstruct (point-min) (point-max))))
+          (md-mode-show-source)
+          (should (equal source (buffer-string))))))))
+
+(ert-deftest md-mode-paragraph-cache-and-restriction ()
+  "Invalidate logical text on source edits and restriction changes."
+  (with-temp-buffer
+    (insert "> [x](\n> u)\n")
+    (goto-char 2)
+    (let ((doc (md-parse-block-document)))
+      (should (equal (md-parse-inline #'md-parse-block-fences)
+                     '((link 3 4 5 7 "u") (link 10 10 10 12 "u"))))
+      (should (= (point) 2))
+      (should (eq doc (md-parse-block-document)))
+      (save-restriction
+        (narrow-to-region 1 7)
+        (should-not (md-parse-inline 'elisp)))
+      (should (equal "u" (nth 5 (car (md-parse-inline 'elisp)))))
+      (goto-char 10)
+      (insert "v")
+      (should (equal "vu" (nth 5 (car (md-parse-inline 'elisp))))))))
+
+(ert-deftest md-mode-empty-item-before-fence ()
+  "Close an empty list item on a blank line before a fence."
+  (with-temp-buffer
+    (insert "-\n\n  ```\n  x\n  ```\n")
+    (let ((node (car (md-parse-block-fences))))
+      (should node)
+      (should-not (plist-get node :parents))
+      (should (equal (md-parse-block-body node) "x")))))
 
 (ert-deftest md-mode-parsed-fence-preview ()
   "Protect code in containers and resume both previews after each panel."

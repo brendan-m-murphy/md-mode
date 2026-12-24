@@ -1,12 +1,12 @@
 # Scanner and renderer checks against cmark-gfm
 
 With default fence detection, the Elisp scanner agreed with cmark-gfm
-on prose grouping in **336 of 360 upstream examples** (93.3%).
+on prose grouping in **339 of 360 upstream examples** (94.2%).
 Deliberately awkward combinations of blocks
 were harder. In 4,096 generated documents, **62.8%** matched on grouping
 and **71.8%** matched on the formatting of marked words.
 
-These are results for [the scanner in the merged inline preview](https://github.com/brendan-m-murphy/md-mode/blob/6760245/md-parse-inline.el).
+These are results for [the default scanner](../md-parse-inline.el).
 It returns ranges of prose for inline parsing. It has no block tree, so
 this suite cannot say whether headings have the right level, whether a
 list is tight or loose, or whether containers have the right parents.
@@ -38,12 +38,41 @@ side found at least one of these blocks, including false positives.
 Removing false positives changes the denominators. Among the 512
 generated fence documents, 497 contain fences according to cmark-gfm.
 The opt-in parser matches the locations and depths in all 497 and
-finds no fences in the other 15. Grouping improves from 401 to 464
-and formatting from 416 to 481. Across all generated families, the new
-totals are 2,634 for groups, 3,005 for styles and 2,592 for both.
-In a second run with seed 42, the parser matched all 1,964 documents
-with fences and found no extra fences across 16,384 generated inputs.
-The scanner tables below describe the default configuration.
+finds no fences in the other 15.
+
+### Opt-in paragraph results
+
+The same pass now supplies logical prose to the Elisp inline parser.
+Here is the comparison with the earlier opt-in fence pass at `a091818`,
+using seed 1 and 512 documents per generated family.
+
+| Check | Fence pass | Shared paragraph pass |
+|---|---:|---:|
+| Upstream groups | 336/360 | 357/360 |
+| Generated groups | 2,634/4,096 | 3,953/4,096 |
+| Generated styles | 3,005/4,096 | 4,055/4,096 |
+| Generated groups and styles | 2,592/4,096 | 3,953/4,096 |
+| Pandoc document groups | 20/20 | 20/20 |
+
+All 304 examples from the block sections of the CommonMark spec match
+on prose grouping. The three remaining differences involve footnotes
+(`extensions:23`, `extensions:25` and `regression:25`). Both scanners
+now count the text after a long footnote label as prose. This fixes four
+upstream cases and loses one previous match at `extensions:25`. There,
+cmark-gfm drops a definition whose reference it cannot resolve. The old
+scanner skipped that text as indented code.
+
+In the generated corpus, 102 table cases and 41 footnote cases differ.
+The other six families match on both checks. No generated grouping or
+formatting checks regressed in either run.
+A separate seed 42 run matched both checks in 15,822 of 16,384 documents
+and all 1,964 fence positions and depths.
+
+These checks measure different things. The parser can split a header
+and cells correctly while the renderer misses the table. Renderer
+positions still differ in all 299 generated table cases where either
+side detected a table. The scanner tables below describe the default
+configuration.
 
 When a fence ends implicitly at the edge of a quote or list item,
 cmark-gfm can finalize it on the following line. The adapter caps its
@@ -94,7 +123,7 @@ entry and an unmet `depth` entry. Locating it with a flat detector clears
 the first entry. Reporting its correct depth clears the second. A new
 miss fails the test even when a fix elsewhere cancels it out.
 
-## Scanner examples
+## Default scanner examples
 
 **Quotes and tables** account for 627 of the 1,156 generated documents
 with formatting differences (54.2%). Three examples show why it helps
@@ -110,9 +139,9 @@ to check boundaries and formatting separately.
   sides group the same words together. The scanner passes the quote
   prefix to inline parsing, which loses the link to `/quote`.
 
-A future block parser will need to preserve both logical paragraph text
-and its mapping back to source positions. These examples cover lazy
-continuations, quote prefixes in wrapped links and table column counts.
+The opt-in pass now matches all three examples. It preserves paragraph
+continuations, removes quote prefixes from logical text and checks that
+the header and delimiter have the same number of columns.
 
 ## What the suite measures
 
@@ -124,7 +153,8 @@ are put back in source order. Cells on the same line keep their order.
 The adapter runs once for the batch and reads the fixtures as data.
 
 The [ERT suite](md-block-conformance.el) compares those groups with the
-source ranges returned by `md-parse-inline--blocks`. It also checks that
+default ranges from `md-parse-inline--blocks` or the logical prose in
+`md-parse-block-document` for the opt-in pass. It also checks that
 the Elisp scanner leaves the source untouched. A match requires every
 group in the document to agree in order and contents.
 
@@ -135,15 +165,15 @@ punctuation, whitespace and empty groups. For example, a heading marker
 alone is invisible, but a leftover `x` from a checked task can cause
 a mismatch. In 90 cases neither side exposed any words. These include
 tests where leaving an entire code or HTML block unstyled is correct.
-Among the 270 examples with words on at least one side, 246 matched
-(91.1%).
+Among the 270 examples with words on at least one side, 249 matched
+(92.2%).
 
 | cmark-gfm inputs | Documents | Matching groups |
 |---|---:|---:|
 | [Spec through container blocks](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/spec.txt) | 304 | 291 |
 | [Extensions](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/extensions.txt) | 30 | 23 |
-| [Regressions](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/regression.txt) | 26 | 22 |
-| **Total** | **360** | **336** |
+| [Regressions](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/regression.txt) | 26 | 25 |
+| **Total** | **360** | **339** |
 
 The spec corpus stops before the Inlines chapter and skips the two
 upstream-disabled examples, 279 and 280. IDs follow the pinned files,
@@ -220,7 +250,9 @@ sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'quotes 5 42
 
 The suite checks the default results against the recorded baseline.
 It then checks every opt-in fence span and depth against the live
-reference and reports any regressions from the default. Both inline
+reference and reports any regressions from the default. A separate
+[opt-in baseline](block-elisp-baseline.txt) tracks per-case gains beyond
+the default and catches regressions that aggregate totals hide. Both inline
 previews must reconstruct all 512 generated fence inputs exactly.
 
 Each [baseline](block-baseline.txt) row starts with the family and
@@ -247,6 +279,9 @@ Replay changed IDs and inspect both diffs before updating the baselines.
 candidate=$(mktemp)
 sh test/run-block-conformance.sh -f md-block-conformance-dump > "$candidate"
 diff -u test/block-baseline.txt "$candidate"
+sh test/run-block-conformance.sh --eval "(setq-default md-render-block-parser 'elisp)" \
+  -f md-block-conformance-dump > "$candidate"
+diff -u test/block-elisp-baseline.txt "$candidate"
 sh test/run-block-conformance.sh -f md-block-conformance-document-diff > "$candidate"
 diff -u test/block-documents.txt "$candidate"
 ```

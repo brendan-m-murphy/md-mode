@@ -160,9 +160,10 @@ Each callout kind tints this panel with its own accent color; see
 ;;;; Options
 
 (defcustom md-render-block-parser 'regexp
-  "Select how Markdown code fences are located in source and preview.
-Use `elisp' for experimental container-aware fences or `regexp' for
-the original detector.  This is independent of `md-mode-inline-parser'."
+  "Select block detection for source and preview.
+The default `regexp' uses the original detectors.  With `elisp', source
+and preview share fence nodes.  When `md-mode-inline-parser' is also
+`elisp', parse logical paragraphs without quote and list prefixes."
   :type '(choice (const regexp) (const elisp))
   :group 'md-render)
 (make-variable-buffer-local 'md-render-block-parser)
