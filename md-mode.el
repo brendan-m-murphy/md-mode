@@ -36,6 +36,7 @@
 (require 'browse-url)
 (require 'cl-lib)
 (require 'face-remap)
+(require 'format)
 (require 'fringe)
 (require 'imenu)
 (require 'outline)
@@ -60,6 +61,9 @@
 
 (defvar-local md-mode--source-snapshot nil
   "Exact Markdown text before rendering, held until source view returns.")
+
+(defvar-local md-mode--source-auto-save-format nil
+  "Value of `buffer-auto-save-file-format' before entering preview.")
 
 (defvar-local md-mode--render-after-save-p nil
   "Non-nil when a successful save should restore the rendered view.")
@@ -2589,6 +2593,17 @@ With TABLE-START, relayout only that table at its existing width."
   "Relayout rendered table widgets after a text-scale change."
   (md-mode--refresh-table-widget-layout t))
 
+(defun md-mode--encode-auto-save (begin end buffer)
+  "Replace BEGIN to END in the auto-save copy with source from BUFFER.
+Return the new end position for `format-alist'."
+  ;; Emacs looks up subsequent encoders in this temporary buffer.
+  (setq-local format-alist (buffer-local-value 'format-alist buffer))
+  (let ((source (buffer-local-value 'md-mode--source-snapshot buffer)))
+    (delete-region begin end)
+    (goto-char begin)
+    (insert source)
+    (point)))
+
 (defun md-mode--render-preview ()
   "Render the widened buffer and activate the read-only preview."
   (when font-lock-mode
@@ -2616,7 +2631,10 @@ With TABLE-START, relayout only that table at its existing width."
       (md-mode--clear-table-widgets)
       (erase-buffer)
       (insert md-mode--source-snapshot))
-    (setq md-mode--source-snapshot nil)
+    (when (eq (car-safe buffer-auto-save-file-format) 'md-mode--source)
+      (setq buffer-auto-save-file-format md-mode--source-auto-save-format))
+    (setq md-mode--source-auto-save-format nil
+          md-mode--source-snapshot nil)
     (md-mode--set-rendered-p nil)
     (font-lock-flush)))
 
@@ -2642,8 +2660,16 @@ With TABLE-START, relayout only that table at its existing width."
           (buffer-file-truename nil))
       (save-restriction
         (widen)
+        ;; Auto-save bypasses the normal save hooks.  Restore Markdown
+        ;; in Emacs's temporary copy before any other file encoders run.
         (setq md-mode--source-snapshot
-              (buffer-substring-no-properties (point-min) (point-max)))
+              (buffer-substring-no-properties (point-min) (point-max))
+              md-mode--source-auto-save-format buffer-auto-save-file-format
+              buffer-auto-save-file-format
+              (cons 'md-mode--source
+                    (if (eq buffer-auto-save-file-format t)
+                        buffer-file-format
+                      buffer-auto-save-file-format)))
         (unwind-protect
             (progn
               (md-mode--render-preview)
@@ -2782,6 +2808,10 @@ From a Pandoc preview, switch directly to Elisp."
 (define-derived-mode md-mode text-mode "MD"
   "Major mode for editing and rendering Markdown source."
   (setq-local md-mode--rendered-p nil)
+  (setq-local format-alist
+              (cons '(md-mode--source "Markdown source" nil nil
+                                      md-mode--encode-auto-save t)
+                    format-alist))
   (setq-local font-lock-defaults
               '(md-mode--font-lock-keywords nil nil nil
                 (font-lock-fontify-region-function . md-mode--fontify-region)

@@ -183,7 +183,8 @@ the source view is restored.
 While the preview is open, md-mode keeps a copy of the original Markdown,
 including unsaved edits. When you return to source or save, md-mode checks
 the reconstructed text against that copy. If they differ, it warns you
-and restores the original. It releases the copy on return to source.
+and restores the original. Auto-save also uses the original Markdown
+for crash recovery. Returning to source releases the copy.
 
 | Key        | Action                                      |
 |------------|---------------------------------------------|

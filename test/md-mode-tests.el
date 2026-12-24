@@ -2547,6 +2547,45 @@ always overstates the usable width."
                            (concat source "x\n"))))
         (delete-file file)))))
 
+(ert-deftest md-mode-auto-save-preserves-source-and-preview ()
+  "Write unsaved Markdown to the recovery file without leaving preview."
+  (let ((file (make-temp-file "md-mode-auto-save-"))
+        (source "# Title\n\n*em* and **bold** λ\n"))
+    (unwind-protect
+        (dolist (formats '(t nil (plain)))
+          (with-temp-buffer
+            (md-mode)
+            (setq-local buffer-auto-save-file-name file
+                        buffer-auto-save-file-format formats
+                        buffer-file-format '(md-test)
+                        format-alist
+                        (cons `(md-test nil nil nil
+                                        ,(lambda (beg _end _buffer)
+                                           (goto-char beg)
+                                           (insert "encoded ")
+                                           (point-max))
+                                        t)
+                              format-alist))
+            (insert source)
+            (md-mode-render)
+            (let ((preview (buffer-string))
+                  (position (point)))
+              (should-not (equal preview source))
+              (do-auto-save t t)
+              (should (equal (if (eq formats t) (concat "encoded " source) source)
+                             (with-temp-buffer
+                               (insert-file-contents file)
+                               (buffer-string))))
+              (should md-mode--rendered-p)
+              (should (buffer-modified-p))
+              (should buffer-read-only)
+              (should (= (point) position))
+              (should (equal-including-properties (buffer-string) preview)))
+            (md-mode-show-source)
+            (should (equal buffer-auto-save-file-format formats))
+            (should (equal (buffer-string) source))))
+      (delete-file file))))
+
 (ert-deftest md-mode-background-save-preserves-rendered-view ()
   (let ((file (make-temp-file "md-mode-background-save-" nil ".md"))
         (source (concat "# Heading\n\nCurrent paragraph.\n\n"
