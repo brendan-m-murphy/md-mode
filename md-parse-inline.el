@@ -567,13 +567,18 @@ With BOUNDED input the block parser has already delimited the paragraph."
           (point))))))
 
 (defun md-parse-inline--item-indent (paragraph)
-  "Advance past an item marker and return its content column.
-Only a number equal to one can interrupt PARAGRAPH.  Five or more
-spaces after the marker mean one space of padding followed by code."
+  "Advance past an item marker and return (FIRST . CONTINUATION) columns.
+Footnote text starts after the label and padding, but later lines
+need four columns from the marker.  List items use the same column
+on every line.  Only a number equal to one can interrupt PARAGRAPH.
+Five or more spaces after a list marker mean one space of padding
+followed by code."
   (cond
    ((looking-at (rx "[^" (+ (not (any "]\n"))) "]:" (or blank line-end)))
-    (prog1 (+ (current-column) 4)
-      (goto-char (match-end 0))))
+    (let ((continuation (+ (current-column) 4)))
+      (goto-char (match-end 0))
+      (skip-chars-forward " \t")
+      (cons (current-column) continuation)))
    ((and (looking-at (rx (or (any "*+-") (seq (group (** 1 9 digit)) (any ".)")))
                          (or blank line-end)))
          (or (not paragraph)
@@ -585,9 +590,9 @@ spaces after the marker mean one space of padding followed by code."
     (goto-char (match-end 0))
     (let ((column (current-column)))
       (skip-chars-forward " \t")
-      (if (or (eolp) (> (- (current-column) column) 3))
-          column
-        (current-column))))))
+      (unless (or (eolp) (> (- (current-column) column) 3))
+        (setq column (current-column)))
+      (cons column column)))))
 
 (defun md-parse-inline--quote-depth (&optional limit)
   "Skip up to LIMIT quote prefixes and return the number skipped.
@@ -642,14 +647,12 @@ Inside code and raw HTML, only consume the existing container prefix."
       (md-parse-inline--html-block t)
       (save-excursion (md-parse-inline--item-indent nil))))
 
-(defun md-parse-inline--blocks (references &optional fence-parser)
+(defun md-parse-inline--blocks (references)
   "Collect REFERENCES and return prose ranges, excluding code and HTML.
-When provided, FENCE-PARSER returns ordered nodes with :start and :end.
 Item columns are relative to the quote prefix.  Keep them across blank
 lines so indentation is measured from the enclosing item."
   (goto-char (point-min))
   (let ((tab-width 4) (quotes 0) (line (point))
-        (nodes (when fence-parser (funcall fence-parser)))
         start blocks items fence html table)
     (cl-labels
         ((flush ()
@@ -682,19 +685,13 @@ lines so indentation is measured from the enclosing item."
                        (not (looking-at-p md-parse-inline--heading-or-break))
                        (setq item (md-parse-inline--item-indent start)))
               (flush)
-              (push (- item base) items)
-              (skip-chars-forward " \t")
-              (setq indent (- (current-column) base))))
-          (cl-decf indent (or (car items) 0))
+              (push (- (cdr item) base) items)))
+          (setq indent (if item
+                           (- (current-column) (car item))
+                         (- indent (or (car items) 0))))
           (when (and table (not (save-excursion (search-forward "|" (pos-eol) t))))
             (setq table nil))
-          (while (and nodes (< (plist-get (car nodes) :start) line))
-            (pop nodes))
           (cond
-           ((and nodes (= line (plist-get (car nodes) :start)))
-            (leave-container)
-            ;; The loop advances one line after processing this block.
-            (goto-char (1- (plist-get (pop nodes) :end))))
            (fence
             (when (and (< indent 4) (looking-at-p fence))
               (setq fence nil)))
@@ -703,8 +700,7 @@ lines so indentation is measured from the enclosing item."
                       (re-search-forward html (pos-eol) t))
               (setq html nil)))
            ((or (eolp) (and (not start) (>= indent 4))) (flush))
-           ((and (not fence-parser) (< indent 4)
-                 (looking-at md-parse-inline--fence-opener))
+           ((and (< indent 4) (looking-at md-parse-inline--fence-opener))
             (flush)
             (let ((run (or (match-string 1) (match-string 2))))
               (setq fence (concat run (substring run -1) "*[ \t]*$"))))
@@ -773,9 +769,9 @@ lines so indentation is measured from the enclosing item."
 
 (defun md-parse-inline (&optional block-parser)
   "Parse inline Markdown in the accessible buffer without changing it.
-Use the shared document when BLOCK-PARSER is `elisp' or the original
-`md-parse-block-fences' callback.  With nil or `regexp', use the default
-scanner.  Other callbacks supply fence nodes to that scanner.
+Use the shared document when BLOCK-PARSER is `elisp'.  The former
+`md-parse-block-fences' argument remains an alias for `elisp'.
+With nil or `regexp', use the default scanner.
 Return spans (KIND BEGIN LEFT RIGHT END [URL]).  BEGIN and END bound
 the markup, LEFT and RIGHT bound the content.  All ranges use exclusive
 end positions.  KIND is one of em, strong, strike or link.  Nested
@@ -791,10 +787,10 @@ only delimiters has equal LEFT and RIGHT."
               (cl-loop for node in (plist-get document :nodes)
                        unless (eq (plist-get node :type) 'fence)
                        append (md-parse-inline--node-spans node references)))
-          (let ((references (make-hash-table :test #'equal))
-                (fences (unless (eq block-parser 'regexp) block-parser)))
-            (cl-loop for (start . end)
-                     in (md-parse-inline--blocks references fences)
+          (unless (memq block-parser '(nil regexp))
+            (error "Unknown block parser: %S" block-parser))
+          (let ((references (make-hash-table :test #'equal)))
+            (cl-loop for (start . end) in (md-parse-inline--blocks references)
                      append (save-restriction
                               (narrow-to-region start end)
                               (md-parse-inline--paragraph references)))))))))

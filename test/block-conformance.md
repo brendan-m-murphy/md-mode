@@ -1,12 +1,12 @@
 # Scanner and renderer checks against cmark-gfm
 
 With default fence detection, the Elisp scanner agreed with cmark-gfm
-on prose grouping in **336 of 360 upstream examples** (93.3%).
+on prose grouping in **339 of 360 upstream examples** (94.2%).
 Deliberately awkward combinations of blocks
 were harder. In 4,096 generated documents, **62.8%** matched on grouping
 and **71.8%** matched on the formatting of marked words.
 
-These are results for [the scanner in the merged inline preview](https://github.com/brendan-m-murphy/md-mode/blob/6760245/md-parse-inline.el).
+These are results for [the default scanner](../md-parse-inline.el).
 It returns ranges of prose for inline parsing. It has no block tree, so
 this suite cannot say whether headings have the right level, whether a
 list is tight or loose, or whether containers have the right parents.
@@ -48,18 +48,24 @@ using seed 1 and 512 documents per generated family.
 
 | Check | Fence pass | Shared paragraph pass |
 |---|---:|---:|
-| Upstream groups | 336/360 | 354/360 |
-| Generated groups | 2,634/4,096 | 3,925/4,096 |
-| Generated styles | 3,005/4,096 | 4,027/4,096 |
-| Generated groups and styles | 2,592/4,096 | 3,925/4,096 |
+| Upstream groups | 336/360 | 357/360 |
+| Generated groups | 2,634/4,096 | 3,953/4,096 |
+| Generated styles | 3,005/4,096 | 4,055/4,096 |
+| Generated groups and styles | 2,592/4,096 | 3,953/4,096 |
 | Pandoc document groups | 20/20 | 20/20 |
 
-No previously matching group or style check regressed in these inputs.
 All 304 examples from the block sections of the CommonMark spec match
-on the grouping projection. This leaves six differences in extension
-and regression fixtures. In the generated corpus, 130 table cases and
-41 footnote cases differ. The other six families match on both checks.
-A separate seed 42 run matched both checks in 15,690 of 16,384 documents
+on prose grouping. The three remaining differences involve footnotes
+(`extensions:23`, `extensions:25` and `regression:25`). Both scanners
+now count the text after a long footnote label as prose. This fixes four
+upstream cases and loses one previous match at `extensions:25`. There,
+cmark-gfm drops a definition whose reference it cannot resolve. The old
+scanner skipped that text as indented code.
+
+In the generated corpus, 102 table cases and 41 footnote cases differ.
+The other six families match on both checks. No generated grouping or
+formatting checks regressed in either run.
+A separate seed 42 run matched both checks in 15,822 of 16,384 documents
 and all 1,964 fence positions and depths.
 
 These checks measure different things. The parser can split a header
@@ -159,15 +165,15 @@ punctuation, whitespace and empty groups. For example, a heading marker
 alone is invisible, but a leftover `x` from a checked task can cause
 a mismatch. In 90 cases neither side exposed any words. These include
 tests where leaving an entire code or HTML block unstyled is correct.
-Among the 270 examples with words on at least one side, 246 matched
-(91.1%).
+Among the 270 examples with words on at least one side, 249 matched
+(92.2%).
 
 | cmark-gfm inputs | Documents | Matching groups |
 |---|---:|---:|
 | [Spec through container blocks](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/spec.txt) | 304 | 291 |
 | [Extensions](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/extensions.txt) | 30 | 23 |
-| [Regressions](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/regression.txt) | 26 | 22 |
-| **Total** | **360** | **336** |
+| [Regressions](https://github.com/github/cmark-gfm/blob/7fe8904ee31fa24b772ae565c4908b1394850de6/test/regression.txt) | 26 | 25 |
+| **Total** | **360** | **339** |
 
 The spec corpus stops before the Inlines chapter and skips the two
 upstream-disabled examples, 279 and 280. IDs follow the pinned files,

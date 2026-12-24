@@ -110,9 +110,9 @@ Return the new parents and residual indentation at the next token."
              (setq item (md-parse-inline--item-indent paragraph)))
         ;; An empty marker has one implicit column of padding.
         (when (and (eolp) (memq (char-before) '(?- ?+ ?* ?. ?\))))
-          (cl-incf item))
-        (push (- item base) added)
-        (setq base item))
+          (cl-incf (cdr item)))
+        (push (- (cdr item) base) added)
+        (setq base (car item)))
        (t (setq done t)))
       (setq paragraph nil))
     (cons (nreverse added) indent)))
@@ -230,7 +230,7 @@ Return the new parents and residual indentation at the next token."
                        (re-search-forward html (pos-eol) t))
                (setq html nil)))
             ((or (eolp) (and (not paragraph) (>= indent 4))) (flush))
-            ((and paragraph (< indent 4)
+            ((and paragraph (not lazy) (< indent 4)
                   (setq header (md-parse-block--table-header (car paragraph))))
              ;; Only the immediately preceding line is the table header.
              (pop paragraph)

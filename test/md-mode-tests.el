@@ -1011,6 +1011,51 @@
     (insert "intro *a\nb* | c\n|---|\n")
     (should (equal (mapcar #'car (md-parse-inline 'elisp)) '(em)))))
 
+(ert-deftest md-mode-paragraph-lazy-table-delimiter ()
+  "Require the delimiter row to continue every container of its header."
+  (pcase-dolist (`(,header ,missing ,complete)
+                 '(("> " "" "> ") ("- " "" "  ") ("- > " "  " "  > ")))
+    (with-temp-buffer
+      (let ((source (concat header "*a | b*\n" missing "---|---\n")))
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+        (should (equal (mapcar #'car (md-parse-inline 'elisp)) '(em)))
+        (md-mode-render)
+        (should (md-mode-tests--has-face-p "a | b" 'md-render-italic))
+        (should (equal source (md-render-reconstruct (point-min) (point-max))))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))
+    (with-temp-buffer
+      (insert header "*a | b*\n" complete "---|---\n")
+      (should-not (md-parse-inline 'elisp)))))
+
+(ert-deftest md-mode-paragraph-footnote-indentation ()
+  "Measure the first line from the text and continuations from the marker."
+  (dolist (parser '(regexp elisp))
+    (dolist (marker '("[^10]: " "[^100]: " "[^note]: " "[^n]:    " "[^n]:\t"))
+      (with-temp-buffer
+        (insert marker "see *this* and [that](/u)\n\n    *continued*\n\n"
+                "        *code*\n\n-     *also code*\n")
+        (let ((spans (seq-sort-by #'cadr #'< (md-parse-inline parser))))
+          (should (equal (mapcar #'car spans) '(em link em)))
+          (should (equal (nth 5 (cadr spans)) "/u"))
+          (should (equal (mapcar (lambda (span)
+                                   (buffer-substring (nth 2 span) (nth 3 span)))
+                                 spans)
+                         '("this" "that" "continued"))))
+        (let ((source (buffer-string)))
+          (md-mode)
+          (setq-local md-render-block-parser parser md-mode-inline-parser 'elisp)
+          (md-mode-render)
+          (should (md-mode-tests--has-face-p "this" 'md-render-italic))
+          (goto-char (point-min))
+          (search-forward "that")
+          (should (equal "/u" (md-render-link-url-at-point (1- (point)))))
+          (should (equal source (md-render-reconstruct (point-min) (point-max))))
+          (md-mode-show-source)
+          (should (equal source (buffer-string))))))))
+
 (ert-deftest md-mode-paragraph-cache-and-restriction ()
   "Invalidate logical text on source edits and restriction changes."
   (with-temp-buffer

@@ -101,6 +101,11 @@ The renderer styles the word **go** and attaches the target
 styler deletes the delimiters. Other native passes can replace markup
 and store its original text for reconstruction.
 
+Pass `'regexp` or omit the argument for the default scanner. Pass
+`'elisp` for the shared block parser. The earlier `#'md-parse-block-fences`
+argument still selects `'elisp`. Custom fence callbacks are no longer
+supported.
+
 With `(md-parse-inline 'elisp)`, contiguous paragraphs are parsed in
 place. For disjoint slices, the parser assembles logical text in a
 temporary buffer. A text property on each copied line records the offset
