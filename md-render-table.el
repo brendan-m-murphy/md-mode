@@ -154,15 +154,10 @@ appended to its stored source.  AVOID-RANGES are skipped."
   "Track the source and cells of NODE through inline replacements.
 Starts stay before inserted text and ends advance over it.  Keep all
 markers out of the cached document."
-  (let* ((start (plist-get node :start))
-         (end (plist-get node :end))
-         (prefix (buffer-substring-no-properties
-                  (md-render--line-start start) start)))
+  (let ((start (plist-get node :start))
+        (end (plist-get node :end)))
     (list :start (copy-marker start) :end (copy-marker end t)
           :original (md-render-reconstruct start end)
-          :prefix (unless (string-empty-p prefix)
-                    (replace-regexp-in-string
-                     ">" "┃" (replace-regexp-in-string "[^>\t]" " " prefix)))
           :rows (cl-loop for row in (plist-get node :rows)
                          collect (cl-loop for (left . right) in row
                                           collect (cons (copy-marker left)
@@ -182,6 +177,30 @@ markers out of the cached document."
       (push (cons start (copy-marker (point-max) t)) ranges)
       (vconcat (nreverse ranges)))))
 
+(defun md-render--table-line-prefix (start)
+  "Return (TEXT . FACE) for continuation lines of the table at START.
+Read the drawn quote bars and callout padding after block styling.
+Blank list markers so they appear only on the first line."
+  (let ((pos (md-render--line-start start)) parts)
+    (while (< pos start)
+      (let ((display (get-text-property pos 'display)))
+        (if (and (stringp display) (get-text-property pos 'md-render-callout))
+            ;; Callout padding can replace both the marker and its space.
+            (progn
+              (push display parts)
+              (setq pos (next-single-property-change pos 'display nil start)))
+          ;; Adjacent quote markers can share a single display property.
+          (push (pcase (char-after pos)
+                  (?> (if (stringp display) display
+                        (propertize "┃" 'face 'md-render-blockquote-bar)))
+                  (?\t "\t")
+                  (_ " "))
+                parts)
+          (cl-incf pos))))
+    (when parts
+      (cons (apply #'concat (nreverse parts))
+            (get-text-property (1- start) 'face)))))
+
 (defun md-render--styled-table-source (table)
   "Return the styled source for TABLE with string-relative cell bounds.
 The widget can remeasure cells after a resize or media update without
@@ -193,7 +212,7 @@ parsing the displayed text or holding markers in the original buffer."
                                          collect (cons (- left start)
                                                        (- right start))))))
     (put-text-property 0 1 'md-render-table-rows rows source)
-    (when-let* ((prefix (plist-get table :prefix)))
+    (when-let* ((prefix (md-render--table-line-prefix start)))
       (put-text-property 0 1 'md-render-table-prefix prefix source))
     source))
 
@@ -1094,16 +1113,24 @@ SPACE is the pixel width of a space and WINDOW measures the text."
 
 (defun md-render--prefix-table-lines (text prefix)
   "Indent continuation lines in TEXT with the table's container PREFIX."
-  (if prefix
-      (string-join (split-string text "\n") (concat "\n" prefix))
-    text))
+  (if (not prefix)
+      text
+    (pcase-let* ((`(,padding . ,face) prefix)
+                 (grid (string-join (split-string text "\n")
+                                    (concat "\n" padding))))
+      ;; A tinted callout combines an attribute plist and a named face.
+      (dolist (layer (if (and (consp face) (keywordp (car face)))
+                         (list face)
+                       (ensure-list face)))
+        (add-face-text-property 0 (length grid) layer t grid))
+      grid)))
 
 (defun md-render--table-widget-layout (widget width)
   "Lay out WIDGET for WIDTH columns, retaining list and quote prefixes."
   (let* ((source (widget-get widget :value))
          (prefix (and (> (length source) 0)
                       (get-text-property 0 'md-render-table-prefix source)))
-         (available (max 1 (- width (string-width (or prefix ""))))))
+         (available (max 1 (- width (string-width (or (car prefix) ""))))))
     (md-render--prefix-table-lines
      (md-render--table-widget-grid source available) prefix)))
 
@@ -1196,7 +1223,7 @@ Apply it to the stored table source so it survives later layout."
                      (md-render--prefix-table-lines
                       (md-render--render-table-source :source source
                                                       :window window)
-                      (plist-get table :prefix))))
+                      (get-text-property 0 'md-render-table-prefix source))))
              ;; A bare header can start with a link.  Carry properties
              ;; from the delimiter so its target stays in the cell.
              (carried (md-render--carry-properties

@@ -232,8 +232,8 @@ The renderer includes leading indentation and, for fences, a newline."
                          when (md-block-conformance--tokens
                                (md-parse-block-body node) probes)
                          collect it)
-              (cl-loop for (begin . end) in (md-parse-inline--blocks
-                                             (make-hash-table :test #'equal))
+              (cl-loop for (begin end) in (md-parse-inline--blocks
+                                           (make-hash-table :test #'equal))
                        for tokens = (md-block-conformance--tokens
                                      (buffer-substring begin end) probes)
                        when tokens collect tokens)))

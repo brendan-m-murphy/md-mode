@@ -321,8 +321,15 @@ A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
   (rx (or (any "\\*_~[]$@<`") "![" "http://" "https://" "ftp://" "www."))
   "Match the start of a possible inline construct.")
 
-(defun md-parse-inline--angle-autolink (start)
-  "Return an angle autolink at START, leaving malformed angles as prose."
+(defun md-parse-inline--autolink-text (start end cell)
+  "Read an autolink from START to END, decoding escaped pipes in a CELL.
+Keep offsets in the original source.  Explicit link destinations have
+their own escape handling."
+  (let ((text (buffer-substring-no-properties start end)))
+    (if cell (string-replace "\\|" "|" text) text)))
+
+(defun md-parse-inline--angle-autolink (start cell)
+  "Return an angle autolink at START, accounting for table escapes in CELL."
   (when (looking-at
          (rx-let ((label (seq (any "a-zA-Z0-9")
                               (* (seq (* "-") (any "a-zA-Z0-9"))))))
@@ -331,7 +338,8 @@ A standalone tag outside the block tag list cannot interrupt PARAGRAPH."
                          (* (not (any "<>" "\0-\s"))))
                     (seq (+ (any "a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-")) "@"
                          label (* (seq "." label)) (* "-")))) ">")))
-    (let ((url (match-string-no-properties 1)))
+    (let ((url (md-parse-inline--autolink-text
+                (match-beginning 1) (match-end 1) cell)))
       (goto-char (match-end 0))
       (list 'link start (1+ start) (1- (point)) (point)
             (if (string-search ":" url) url (concat "mailto:" url))))))
@@ -377,8 +385,9 @@ two labels, ignoring terminal punctuation and the rest of the URL."
       (backward-char)
       (cl-incf depth))))
 
-(defun md-parse-inline--bare-url (start)
-  "Read a URL at START with point after the scheme or the WWW prefix."
+(defun md-parse-inline--bare-url (start cell)
+  "Read a URL at START, accounting for table escapes in CELL.
+Point follows the scheme or the WWW prefix."
   (let ((www (memq (char-after start) '(?w ?W)))
         (before (char-before start)))
     (when (and (if www
@@ -390,7 +399,7 @@ two labels, ignoring terminal punctuation and the rest of the URL."
       (md-parse-inline--url-path)
       (list 'link start start (point) (point)
             (concat (when www "http://")
-                    (buffer-substring-no-properties start (point)))))))
+                    (md-parse-inline--autolink-text start (point) cell))))))
 
 (defun md-parse-inline--email-end (at xmpp)
   "Return the end of an ASCII address from point with an @ at AT.
@@ -467,8 +476,9 @@ each search to the surrounding text and preserve nested span order."
                                   (point)))))))
         (goto-char end)))))
 
-(defun md-parse-inline--paragraph (references)
-  "Parse one narrowed paragraph with REFERENCES and return inline spans."
+(defun md-parse-inline--paragraph (references &optional cell)
+  "Parse one narrowed paragraph with REFERENCES and return inline spans.
+When CELL is non-nil, apply table escaping to autolink targets."
   (goto-char (point-min))
   (let (addresses brackets runs spans last-link)
     (while (re-search-forward md-parse-inline--token nil t)
@@ -508,12 +518,12 @@ each search to the surrounding text and preserve nested span order."
                    (goto-char (cdr target)))))))
           (?< (if-let* ((end (md-parse-inline--html-end start)))
                   (goto-char end)
-                (when-let* ((link (md-parse-inline--angle-autolink start)))
+                (when-let* ((link (md-parse-inline--angle-autolink start cell)))
                   (setq last-link start)
                   (push link spans))))
           (_
            (unless brackets
-             (when-let* ((link (md-parse-inline--bare-url start)))
+             (when-let* ((link (md-parse-inline--bare-url start cell)))
                (push link spans)))))))
     (setq spans (nreverse (nconc (md-parse-inline--emphasis (nreverse runs))
                                  spans)))
@@ -620,9 +630,9 @@ Inside code and raw HTML, only consume the existing container prefix."
     (while (re-search-forward (rx (or (seq "\\" nonl) "|")) end t)
       (when (eq (char-after (match-beginning 0)) ?|)
         (when (< start (match-beginning 0))
-          (push (cons start (match-beginning 0)) cells))
+          (push (list start (match-beginning 0) 'cell) cells))
         (setq start (point))))
-    (when (< start end) (push (cons start end) cells))
+    (when (< start end) (push (list start end 'cell) cells))
     cells))
 
 (defconst md-parse-inline--fence-opener
@@ -649,6 +659,7 @@ Inside code and raw HTML, only consume the existing container prefix."
 
 (defun md-parse-inline--blocks (references)
   "Collect REFERENCES and return prose ranges, excluding code and HTML.
+Ranges are (BEGIN END) for prose or (BEGIN END cell) for table cells.
 Item columns are relative to the quote prefix.  Keep them across blank
 lines so indentation is measured from the enclosing item."
   (goto-char (point-min))
@@ -657,7 +668,7 @@ lines so indentation is measured from the enclosing item."
     (cl-labels
         ((flush ()
            (when start
-             (push (cons start line) blocks)
+             (push (list start line) blocks)
              (setq start nil)))
          (leave-container ()
            (flush)
@@ -717,7 +728,7 @@ lines so indentation is measured from the enclosing item."
             (setq table t blocks (nconc (md-parse-inline--cells) blocks)))
            ((looking-at-p md-parse-inline--heading-or-break)
             (flush)
-            (push (cons (point) (pos-eol)) blocks))
+            (push (list (point) (pos-eol)) blocks))
            ((not start) (setq start (point)))))
         (forward-line))
       (setq line (point))
@@ -752,7 +763,8 @@ lines so indentation is measured from the enclosing item."
                              (or (null next) (= (1+ (cadr line)) (car next)))))
         (save-restriction
           (narrow-to-region (plist-get node :start) (plist-get node :end))
-          (md-parse-inline--paragraph references))
+          (md-parse-inline--paragraph
+           references (eq (plist-get node :type) 'cell)))
       (let ((source (current-buffer)))
         (with-temp-buffer
           (pcase-dolist (`(,begin ,end ,padding) lines)
@@ -790,10 +802,11 @@ only delimiters has equal LEFT and RIGHT."
           (unless (memq block-parser '(nil regexp))
             (error "Unknown block parser: %S" block-parser))
           (let ((references (make-hash-table :test #'equal)))
-            (cl-loop for (start . end) in (md-parse-inline--blocks references)
+            (cl-loop for (start end cell)
+                     in (md-parse-inline--blocks references)
                      append (save-restriction
                               (narrow-to-region start end)
-                              (md-parse-inline--paragraph references)))))))))
+                              (md-parse-inline--paragraph references cell)))))))))
 
 (provide 'md-parse-inline)
 ;;; md-parse-inline.el ends here
