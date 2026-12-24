@@ -3148,6 +3148,145 @@ buffer?\" conflict (a hard error in batch)."
     (should (equal (get-text-property (1- (point)) 'md-render-url)
                    "https://example.com"))))
 
+(ert-deftest md-mode-long-table-short-delimiters ()
+  "Recognize short aligned separators in commands and Font Lock."
+  (dolist (separator '("|-|-|" "|--|--|" "|:-:|--:|"))
+    (with-temp-buffer
+      (insert "| Name | Count |\n" separator "\n| apple | 10 |\n")
+      (md-mode)
+      (font-lock-ensure)
+      (should (md-mode-tests--has-face-p "Name" 'md-render-table-header))
+      (forward-line 2)
+      (should (equal (md-mode--table-bounds) (list 1 (point-max) 2)))
+      (md-mode-align-tables)
+      (goto-char (point-min))
+      (should (md-mode--table-bounds))))
+  (dolist (parser '(regexp elisp))
+    (with-temp-buffer
+      (insert "```\n| Name | Count |\n|-|-|\n| apple | 10 |\n```\n")
+      (md-mode)
+      (setq-local md-render-block-parser parser)
+      (goto-char (point-min))
+      (forward-line)
+      (should-not (md-mode--table-bounds))
+      (should-not (md-mode--match-table-header (point-max))))))
+
+(ert-deftest md-mode-long-table-row-boundaries ()
+  "Keep escaped pipes and empty lines consistent with cell splitting."
+  (dolist (line '("" " | " "||" "plain" "a|" "|b" "a | b" "a\\|b"
+                  "a\\\\|b" "a\\\\\\|b" "a\\|b | c" "\t|\t"
+                  " |\r" "\u00a0|\u00a0"))
+    (with-temp-buffer
+      (insert "A|B\n---|---\n" line "\nafter\n")
+      (goto-char (point-min))
+      (let ((end (cadr (md-mode--table-bounds))))
+        (forward-line 2)
+        (should (= end (if (md-mode--table-row-cells)
+                           (pos-bol 2)
+                         (point))))))))
+
+(ert-deftest md-mode-long-table-work-per-scan ()
+  "Split only the header and delimiter and check fences once per table."
+  (with-temp-buffer
+    (insert "| A | B |\n|---|---|\n")
+    (dotimes (_ 150) (insert "| a | b |\n"))
+    (md-mode)
+    (let ((split (symbol-function 'md-mode--table-row-cells))
+          (inside (symbol-function 'md-mode--inside-fenced-block-p))
+          (splits 0) (checks 0))
+      (cl-letf (((symbol-function 'md-mode--table-row-cells)
+                 (lambda () (cl-incf splits) (funcall split)))
+                ((symbol-function 'md-mode--inside-fenced-block-p)
+                 (lambda (pos) (cl-incf checks) (funcall inside pos))))
+        (forward-line -1)
+        (insert "x")
+        (should (md-mode--table-bounds))
+        (goto-char (point-min))
+        (should (md-mode--match-table-header (point-max)))
+        (should-not (md-mode--match-table-header (point-max)))
+        (should (<= splits 4))
+        (should (= checks 1))))))
+
+(ert-deftest md-mode-long-table-misses ()
+  "Stop repeated backward scans and invalidate misses on edits and widening."
+  (with-temp-buffer
+    (insert "A|B\nabc|def\n")
+    (dotimes (_ 100) (insert "a|b\n"))
+    (let ((probe (symbol-function 'md-mode--table-separator-line-p))
+          (calls 0))
+      (cl-letf (((symbol-function 'md-mode--table-separator-line-p)
+                 (lambda () (cl-incf calls) (funcall probe))))
+        (goto-char (point-min))
+        (while (not (eobp))
+          (should-not (md-mode--table-bounds))
+          (forward-line))
+        (should (< calls 500))))
+    (goto-char (point-min))
+    (forward-line)
+    (delete-region (point) (pos-eol))
+    (insert "---|---")
+    (goto-char (point-max))
+    (forward-line -1)
+    (should (md-mode--table-bounds))
+    (save-restriction
+      (narrow-to-region (point) (point-max))
+      (should-not (md-mode--table-bounds)))
+    (should (md-mode--table-bounds))))
+
+(ert-deftest md-mode-long-table-parser-change ()
+  "Recheck fenced tables after changing the block parser."
+  (with-temp-buffer
+    (insert "~~~\nA|B\n---|---\na|b\n~~~\n")
+    (goto-char (point-min))
+    (forward-line)
+    (let* ((md-render-block-parser 'regexp)
+           (original (md-mode--table-bounds)))
+      (let ((md-render-block-parser 'elisp))
+        (should-not (md-mode--table-bounds)))
+      (should (equal original (md-mode--table-bounds))))))
+
+(ert-deftest md-mode-long-table-partial-redraw ()
+  "Refresh only the affected lines and clear obsolete overflow overlays."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (insert "A|B\n---|---\n")
+      (dotimes (_ 20) (insert "one|two\n"))
+      (let ((md-mode-clip-wide-tables t) (calls 0))
+        (cl-letf (((symbol-function 'md-mode--visual-line-end-position)
+                   (lambda () (cl-incf calls) (+ 2 (point)))))
+          (md-mode)
+          (goto-char (point-min))
+          (forward-line 10)
+          (setq calls 0)
+          (md-mode--truncate-tables-in-region (1+ (point)) (+ 3 (point)))
+          (should (= calls 1))
+          (should (overlays-in (point) (pos-eol)))
+          (delete-region (+ 3 (point)) (+ 4 (point)))
+          (md-mode--truncate-tables-in-region (point) (pos-bol 2))
+          (should-not (overlays-in (point) (pos-eol)))
+          (forward-line -1)
+          (should (overlays-in (point) (pos-eol))))))))
+
+(ert-deftest md-mode-long-table-row-faces ()
+  "Keep header and stripe faces on cell padding in both layouts."
+  (let* ((source (concat "| Head | B |\n|---|---|\n"
+                         "| One | a |\n| Two | b |\n| Three | c |"))
+         (widget (widget-convert 'md-render-table-widget :value source)))
+    (dolist (md-render-table-zebra-stripe '(nil t))
+      (dolist (grid (list (md-render--table-widget-layout widget 70)
+                          (md-mode-tests--with-table-pixel-mocks
+                           (md-render--table-widget-layout widget 70))))
+        (dolist (word '("Head" "One" "Two" "Three"))
+          (let* ((start (string-search word grid))
+                 (face (get-text-property (1- start) 'face grid))
+                 (faces (ensure-list face)))
+            (should (eq (and (memq 'md-render-table-header faces) t)
+                        (equal word "Head")))
+            (should (eq (and (memq 'md-render-table-zebra faces) t)
+                        (and md-render-table-zebra-stripe
+                             (equal word "Two"))))))))))
+
 (ert-deftest md-mode-table-bounds-scan-is-linear ()
   (with-temp-buffer
     (insert "| A | B |\n| --- | --- |\n")

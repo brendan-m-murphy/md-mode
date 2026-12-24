@@ -78,8 +78,9 @@
   "Idle timer pending a table widget relayout, or nil.")
 
 (defvar-local md-mode--table-bounds-cache nil
-  "Cached table bounds as (CHAR-TICK MIN MAX . BOUNDS).
-CHAR-TICK and the accessible MIN and MAX positions determine validity.")
+  "Last table lookup as (CHAR-TICK MIN MAX PARSER RESULT).
+RESULT is either table bounds or the start of a line outside a table.
+The character tick, restriction and block parser determine validity.")
 
 (defcustom md-mode-auto-align-tables nil
   "When non-nil, align Markdown tables when entering `md-mode'."
@@ -1577,33 +1578,53 @@ When the region is active, use its lines as the callout body."
 (defun md-mode--separator-cells-p (cells)
   "Return non-nil when CELLS form a Markdown table separator."
   (and cells
-       (let ((valid t))
-         (dolist (cell cells valid)
-           (unless (string-match-p "\\`:?-\\{3,\\}:?\\'" cell)
-             (setq valid nil))))))
+       (cl-every (lambda (cell)
+                   (string-match-p
+                    (rx string-start (opt ":") (+ "-") (opt ":") string-end)
+                    cell))
+                 cells)))
 
 (defun md-mode--table-separator-line-p ()
   "Return non-nil when point is on a Markdown table separator."
-  (md-mode--separator-cells-p (md-mode--table-row-cells)))
+  (and (save-excursion
+         (beginning-of-line)
+         (looking-at-p (rx (+ (any "-:| \t\r")) line-end)))
+       (md-mode--separator-cells-p (md-mode--table-row-cells))))
+
+(defun md-mode--table-row-p ()
+  "Return non-nil when the current line has an unescaped pipe."
+  (save-excursion
+    (beginning-of-line)
+    (and (looking-at-p (rx (* (or (not (any "|\\\n")) (seq "\\" nonl))) "|"))
+         ;; Like `md-mode--split-table-row', discard a lone trimmed pipe.
+         (not (looking-at-p (rx (* (any " \t\r")) "|" (* (any " \t\r"))
+                                line-end))))))
 
 (defun md-mode--table-bounds ()
   "Return (BEGIN END COLUMNS) for the Markdown table at point."
   (pcase-let* ((tick (buffer-chars-modified-tick))
-               (`(,cached-tick ,beg ,end . ,bounds) md-mode--table-bounds-cache))
-    (if (and bounds
-             (eql tick cached-tick)
-             (eql beg (point-min))
-             (eql end (point-max))
-             (<= (car bounds) (point))
-             (< (point) (cadr bounds)))
-        (copy-sequence bounds)
-      (let ((bounds (md-mode--scan-table-bounds)))
+               (`(,saved ,beg ,end ,parser ,result) md-mode--table-bounds-cache)
+               (cached (and (eql saved tick)
+                            (eql beg (point-min))
+                            (eql end (point-max))
+                            (eq parser md-render-block-parser)
+                            result))
+               (miss (and (integerp cached) cached)))
+    (cond
+     ((and (consp cached) (<= (car cached) (point)) (< (point) (cadr cached)))
+      (copy-sequence cached))
+     ((eql miss (pos-bol)) nil)
+     (t
+      (let ((bounds (md-mode--scan-table-bounds miss)))
         (setq md-mode--table-bounds-cache
-              (cl-list* tick (point-min) (point-max) (copy-sequence bounds)))
-        bounds))))
+              (list tick (point-min) (point-max) md-render-block-parser
+                    (if bounds (copy-sequence bounds) (pos-bol))))
+        bounds)))))
 
-(defun md-mode--scan-table-bounds ()
-  "Scan for (BEGIN END COLUMNS) of the Markdown table at point."
+(defun md-mode--scan-table-bounds (&optional miss)
+  "Scan for (BEGIN END COLUMNS) of the Markdown table at point.
+Stop searching backward at MISS, a line already known to be outside
+a table.  This avoids rescanning runs of pipe-containing prose."
   (save-excursion
     (beginning-of-line)
     (let ((origin (point))
@@ -1617,7 +1638,9 @@ When the region is active, use its lines as the callout body."
             (setq separator (line-beginning-position)))))
        (t
         (let ((searching t))
-          (while (and searching (md-mode--table-row-cells))
+          (while (and searching
+                      (not (eql (point) miss))
+                      (md-mode--table-row-p))
             (if (md-mode--table-separator-line-p)
                 (setq separator (point)
                       searching nil)
@@ -1634,8 +1657,7 @@ When the region is active, use its lines as the callout body."
                          (not (md-mode--inside-fenced-block-p separator)))
                 (goto-char separator)
                 (forward-line 1)
-                (while (and (not (eobp))
-                            (md-mode--table-row-cells))
+                (while (and (not (eobp)) (md-mode--table-row-p))
                   (forward-line 1))
                 (when (and (>= origin begin) (< origin (point)))
                   (list begin (point) (length separator-cells)))))))))))
@@ -1651,11 +1673,11 @@ When the region is active, use its lines as the callout body."
                 (re-search-forward md-mode--table-row-regexp limit t))
       (let ((begin (match-beginning 0))
             (end (match-end 0)))
-        (when (and (not (md-mode--inside-fenced-block-p begin))
-                   (save-excursion
-                     (goto-char begin)
-                     (let ((bounds (md-mode--table-bounds)))
-                       (and bounds (= begin (car bounds))))))
+        ;; The bounds already exclude fenced blocks.
+        (when (save-excursion
+                (goto-char begin)
+                (let ((bounds (md-mode--table-bounds)))
+                  (and bounds (= begin (car bounds)))))
           (set-match-data (list begin end))
           (setq matched t))))
     matched))
@@ -1682,7 +1704,7 @@ When the region is active, use its lines as the callout body."
       (point))))
 
 (defun md-mode--table-regions (start end)
-  "Return Markdown table regions intersecting START and END."
+  "Return table regions clipped to the line boundaries START and END."
   (save-excursion
     (goto-char start)
     (beginning-of-line)
@@ -1691,7 +1713,7 @@ When the region is active, use its lines as the callout body."
         (let ((bounds (md-mode--table-bounds)))
           (if bounds
               (progn
-                (push (cons (nth 0 bounds) (nth 1 bounds)) regions)
+                (push (cons (point) (min end (cadr bounds))) regions)
                 (goto-char (nth 1 bounds)))
             (forward-line 1))))
       (nreverse regions))))
@@ -1705,13 +1727,8 @@ When the region is active, use its lines as the callout body."
       (delete-overlay overlay))))
 
 (defun md-mode--add-table-overflow (start end window)
-  "Add table overflow overlays between START and END for WINDOW.
-
-Does nothing when `md-mode-clip-wide-tables' is nil or line
-wrapping is enabled — wrapped rows remain fully visible."
-  (when (and md-mode-clip-wide-tables
-             (not (md-mode--view-wrap-lines-p)))
-    (with-selected-window window
+  "Add table overflow overlays between START and END for WINDOW."
+  (with-selected-window window
     (save-excursion
       (goto-char start)
       (while (< (point) end)
@@ -1730,7 +1747,7 @@ wrapping is enabled — wrapped rows remain fully visible."
               (overlay-put overlay 'invisible t)
               (overlay-put overlay 'window window)
               (overlay-put overlay 'evaporate t))))
-        (forward-line 1))))))
+        (forward-line 1)))))
 
 (defun md-mode--view-wrap-lines-p ()
   "Return non-nil when the current view should wrap logical lines."
@@ -1754,13 +1771,19 @@ also keep wrapping enabled by `md-render-wrap-lines' or
   (let ((wanted (md-mode--desired-truncate-lines)))
     (unless (eq truncate-lines wanted)
       (setq-local truncate-lines wanted)))
-  (let ((regions (md-mode--table-regions start end)))
-    (dolist (window (get-buffer-window-list (current-buffer) nil t))
-      (dolist (region regions)
-        (md-mode--remove-table-overflow
-         (car region) (cdr region) window)
-        (md-mode--add-table-overflow
-         (car region) (cdr region) window)))))
+  ;; A jit-lock request can start or end in the middle of a row.
+  (when-let* (((< start end))
+              (windows (get-buffer-window-list (current-buffer) nil t)))
+    (let* ((beg (save-excursion (goto-char start) (pos-bol)))
+           (limit (save-excursion (goto-char (1- end)) (pos-bol 2)))
+           (regions (and md-mode-clip-wide-tables
+                         (not (md-mode--view-wrap-lines-p))
+                         (md-mode--table-regions beg limit))))
+      (dolist (window windows)
+        ;; A row that just lost its last pipe may still have an overlay.
+        (md-mode--remove-table-overflow beg limit window)
+        (dolist (region regions)
+          (md-mode--add-table-overflow (car region) (cdr region) window))))))
 
 (defun md-mode--truncate-tables-in-buffer ()
   "Refresh wide table overlays in the current buffer."

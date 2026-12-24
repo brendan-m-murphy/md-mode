@@ -304,8 +304,8 @@ last pipe is dropped."
 SEPARATOR-ROW-NUM is the number of the first separator row; rows
 before it are headers.  WINDOW is used to measure cells.  The result
 is an alist of `:natural-widths', `:alignments' and `:processed-rows',
-where each processed row is (ROW . CELLS) and separators have no
-cells."
+where each processed row is (ROW . CELLS).  Separators have no cells.
+Other rows carry the `:face' used for both cells and padding."
   (let* ((columns (length (alist-get :cells (car rows))))
          (widths (make-list columns 0))
          (alignments nil)
@@ -339,6 +339,7 @@ cells."
                             (max width (md-render--table-cell-columns
                                         cell window)))
                           widths cells))
+            (push (cons :face face) row)
             (push (cons row cells) processed)))))
     `((:natural-widths . ,widths)
       (:alignments . ,(md-render--fit-list alignments columns 'left))
@@ -723,7 +724,7 @@ below the table."
                                             (plist-get glyphs :middle))
                (md-render--text-grid-row
                 (cdr row) widths alignments
-                (md-render--table-row-kind-face (car row) rows)
+                (alist-get :face (car row))
                 window)))
            rows)))
     (string-join
@@ -735,26 +736,6 @@ below the table."
                (list (md-render--text-grid-rule widths
                                                 (plist-get glyphs :bottom)))))
      "\n")))
-
-(defun md-render--table-row-kind-face (row rows)
-  "Return the face of ROW among the processed ROWS."
-  (let* ((separator (seq-find (lambda (processed) (null (cdr processed)))
-                              rows))
-         (separator-num (and separator (alist-get :num (car separator)))))
-    (if (and separator-num (< (alist-get :num row) separator-num))
-        'md-render-table-header
-      (when md-render-table-zebra-stripe
-        (let ((index (cl-count-if
-                      (lambda (processed)
-                        (and (cdr processed)
-                             (< (alist-get :num (car processed))
-                                (alist-get :num row))
-                             (not (and separator-num
-                                       (< (alist-get :num (car processed))
-                                          separator-num)))))
-                      rows)))
-          (when (cl-oddp index)
-            'md-render-table-zebra))))))
 
 ;;;; Pixel measurement
 
@@ -1061,7 +1042,7 @@ even those cannot fit, preserve them rather than truncate the content."
           (push (funcall rule (plist-get glyphs :middle)) lines)
         (dolist (line (md-render--table-widget-row
                        (cdr row) widths alignments
-                       (md-render--table-row-kind-face (car row) rows)
+                       (alist-get :face (car row))
                        space window))
           (push (concat vertical (string-join line vertical) vertical)
                 lines))))

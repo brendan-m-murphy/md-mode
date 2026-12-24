@@ -571,6 +571,9 @@ reproducible random documents and the Pandoc guides. Run
 and Pandoc source checkouts. GitHub Actions runs this in a separate job.
 The reference parser is a test dependency only.
 
+The [long table benchmark](test/table-performance.md) measures source
+highlighting, editing and preview with different parser settings.
+
 The renderer is split by concern and built on TextUI:
 
 | File | Owns |
