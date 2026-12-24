@@ -1928,6 +1928,102 @@ pixel clamp, which is tested separately, stays out of their way."
                 (md-mode-tests--table-test-string-pixels string))))
      ,@body))
 
+(ert-deftest md-mode-parsed-table-preview ()
+  "Keep bare headers, alignment, cell styling and source across layout."
+  (let ((source (concat "Title\n=====\n[first](/u) | second\n:---:|---:\n"
+                        "`x\\|y` | *two* | ignored\nshort\n---\n")))
+    (dolist (parser '(regexp elisp))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser 'elisp md-mode-inline-parser parser)
+        (md-mode-render)
+        (should (md-mode-tests--has-face-p "Title" 'md-render-header-1))
+        (should (md-mode-tests--has-face-p "first" 'md-render-table-header))
+        (should (equal (md-render-link-url-at-point (1- (point))) "/u"))
+        (should (md-mode-tests--has-face-p "second" 'md-render-table-header))
+        (should-not (md-render-link-url-at-point (1- (point))))
+        (should (md-mode-tests--has-face-p "two" 'md-render-italic))
+        (should (md-mode-tests--has-face-p "x|y" 'md-render-inline-code))
+        (should-not (string-search "ignored" (buffer-string)))
+        (should (string-search "short" (buffer-string)))
+        (pcase-let* ((`(,widget) md-mode--table-widgets)
+                     (value (widget-get widget :value))
+                     (table (md-render--parse-table value (selected-window))))
+          (should (equal (alist-get :alignments table) '(center right)))
+          (should (equal (cdr (car (last (alist-get :processed-rows table))))
+                         '("short" "")))
+          (md-mode-tests--with-table-pixel-mocks
+           (dolist (width '(70 42))
+             (let ((grid (md-render--table-widget-layout widget width)))
+               (should (string-search "x|y" grid))
+               (should-not (string-search "/u" grid))))))
+        (md-mode--refresh-table-widget-layout t)
+        (should (equal source (md-render-reconstruct (point-min) (point-max))))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-parsed-table-containers ()
+  "Keep a nested table aligned after a panel without losing its prefixes."
+  (let ((source "~~~\na|b\n-|-\n~~~\n- > a|b\n  > -|-\n  > c|d\n\nAfter"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+      (pcase-let ((`(,table) (md-parse-block-tables)))
+        (should (equal (plist-get table :parents) '(2 quote)))
+        (should (= (length (plist-get table :rows)) 3)))
+      (md-mode-render)
+      (should (= (length md-mode--table-widgets) 1))
+      (should (string-search "- > ┌" (buffer-string)))
+      (should (string-search "\n  ┃ │ c │ d │" (buffer-string)))
+      (should (equal source (md-render-reconstruct (point-min) (point-max))))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-mode-parsed-table-opt-in ()
+  "Respect both the block parser choice and the table display option."
+  (dolist (options '((regexp t) (elisp nil)))
+    (with-temp-buffer
+      (insert "a|b\n-|-\nc|d\n")
+      (setq-local md-render-block-parser (car options)
+                  md-render-prettify-tables (cadr options))
+      (md-render-replace-markup)
+      (should (equal (buffer-string) "a|b\n-|-\nc|d\n"))
+      (should-not (text-property-not-all
+                   (point-min) (point-max) 'md-render-table-source nil)))))
+
+(ert-deftest md-mode-parsed-table-text-grid ()
+  "Keep inline rewrites within cells, even when text looks like markup."
+  (dolist (renderer '(nil md-render-elisp-inline))
+    (with-temp-buffer
+      (let ((source "a|b\n-|-\n*foo | bar*\n`x|y`\n-|-\n\nnext"))
+        (insert source)
+        (setq-local md-render-block-parser 'elisp)
+        (md-render-replace-markup :inline-renderer renderer)
+        (should (string-search "*foo" (buffer-string)))
+        (should (string-search "bar*" (buffer-string)))
+        (should (string-search "`x " (buffer-string)))
+        (should (string-search " y` " (buffer-string)))
+        (should (string-search "│ - " (buffer-string)))
+        (should (equal source (md-render-reconstruct (point-min) (point-max))))))))
+
+(ert-deftest md-mode-parsed-table-boundaries ()
+  "Reject false tables and stop the table at an indented code block."
+  (dolist (source '("|\n-|\n" "a|b\n|---|\n" "| a |\n| b |\n"
+                    "> a|b\n-|-\n" "~~~\na|b\n-|-\n~~~\n"
+                    "<div>\na|b\n-|-\n</div>\n"))
+    (with-temp-buffer
+      (insert source)
+      (setq-local md-render-block-parser 'elisp)
+      (should-not (md-render-tables-present-p))))
+  (with-temp-buffer
+    (insert "only\n:--:\nvalue\n    code\nmore\n")
+    (setq-local md-render-block-parser 'elisp)
+    (should (md-render-tables-present-p))
+    (md-render-replace-markup)
+    (should (string-suffix-p "\n    code\nmore\n" (buffer-string)))))
+
 (ert-deftest md-mode-table-widget-aligns-mixed-font-borders-in-pixels ()
   (with-temp-buffer
     (let* ((source (concat "| Module | Target | State |\n"

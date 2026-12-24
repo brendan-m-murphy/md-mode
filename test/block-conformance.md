@@ -18,8 +18,8 @@ of inline behaviors.
 The scanner grouped prose correctly in all four examples from
 [issue #3](https://github.com/brendan-m-murphy/md-mode/issues/3).
 The default renderer missed a fence or table in every one. With
-`md-render-block-parser` set to `elisp`, list-marker, tilde and quoted
-fences all render correctly. The table without outer pipes still fails.
+`md-render-block-parser` set to `elisp`, both inline previews render
+all four examples, including the table without outer pipes.
 
 The suite runs `md-render--source-blocks` and `md-render--find-tables`
 on unmodified source, excluding tables inside the detected fences.
@@ -30,15 +30,17 @@ side found at least one of these blocks, including false positives.
 
 | Corpus | Documents | Default positions | Default depth | Elisp positions | Elisp depth |
 |---|---:|---:|---:|---:|---:|
-| Upstream | 360 | 35/60 | 32/35 | 47/58 | 47/47 |
-| Generated | 4,096 | 115/806 | 60/115 | 497/796 | 497/497 |
-| Issue examples and control | 5 | 1/5 | 1/1 | 4/5 | 4/4 |
-| Pandoc manual and 19 guides | 20 | 10/13 | 10/10 | 12/13 | 12/12 |
+| Upstream | 360 | 35/60 | 32/35 | 56/56 | 56/56 |
+| Generated | 4,096 | 115/806 | 60/115 | 726/726 | 726/726 |
+| Issue examples and control | 5 | 1/5 | 1/1 | 5/5 | 5/5 |
+| Pandoc manual and 19 guides | 20 | 10/13 | 10/10 | 13/13 | 13/13 |
 
-Removing false positives changes the denominators. Among the 512
-generated fence documents, 497 contain fences according to cmark-gfm.
-The opt-in parser matches the locations and depths in all 497 and
-finds no fences in the other 15.
+Removing false positives changes the denominators. In the 512
+generated table documents, the previous renderer (`ec489e5`) missed
+at least one position in all 299 cases where either side found a table.
+The opt-in renderer now matches all 229 documents with tables on position
+and depth and finds none in the other 283. Fence results remain exact in
+all 497 generated documents containing fences.
 
 ### Opt-in paragraph results
 
@@ -56,14 +58,9 @@ cmark-gfm drops a definition whose reference it cannot resolve. The old
 scanner skipped that text as indented code.
 
 The 41 generated differences all involve footnotes. A separate seed 42
-run matched both checks in 16,206 of 16,384 documents and all 1,964
-fence positions and depths.
-
-These checks measure different things. The parser can split a header
-and cells correctly while the renderer misses the table. Renderer
-positions still differ in all 299 generated table cases where either
-side detected a table. The scanner tables below describe the default
-configuration.
+run matched both checks in 16,206 of 16,384 documents. All 1,964 fence
+and 892 table documents matched on positions and depth. The scanner
+tables below describe the default configuration.
 
 When a fence ends implicitly at the edge of a quote or list item,
 cmark-gfm can finalize it on the following line. The adapter caps its
@@ -98,16 +95,19 @@ Formatting and renderer positions are unaffected.
 **Preview checks** cover the four examples in issue order and a working
 fence, heading and table. They exercise `md-mode-render` with both
 `regexp` and `elisp`, check the current panel, heading and table behavior,
-and require `md-mode-show-source` to restore the exact text. Update the
-recorded behavior as each bug is fixed. The broader detector comparison
-doesn't check the final layout or edits made by other preview passes.
+and require exact source reconstruction before and after switching back.
+The suite also counts the widgets created in all 512 generated table
+documents. Separate layout tests cover cell contents, links, alignment,
+container prefixes and resizing with simulated pixel measurements.
 
 ### Real documents
 
 The [Pandoc sources](https://github.com/jgm/pandoc/tree/31e4fabbb29d302eb972d25ce4aa10dd26bfbadc)
 provide input. cmark-gfm supplies the expected interpretation throughout.
 The default detector differs in three files. The opt-in parser clears
-all 17 fence differences. The 100 extra table spans remain unchanged.
+all 17 fence differences and all 100 extra table spans in the manual.
+Every fence and table now matches on position and depth across these
+20 files. The table below lists the default detector’s differences.
 
 | Replay ID | File | Differences |
 |---|---|---|
@@ -247,11 +247,12 @@ sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'quotes 5 42
 ## Reviewing changes
 
 The suite checks the default results against the recorded baseline.
-It then checks every opt-in fence span and depth against the live
+It then checks every opt-in fence and table span and depth against the live
 reference and reports any regressions from the default. A separate
 [opt-in baseline](block-elisp-baseline.txt) tracks per-case gains beyond
 the default and catches regressions that aggregate totals hide. Both inline
-previews must reconstruct all 512 generated fence inputs exactly.
+previews must reconstruct all 512 generated fence inputs and all 512
+generated table inputs exactly.
 
 Each [baseline](block-baseline.txt) row starts with the family and
 first example number. Each character in a column represents one case.

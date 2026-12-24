@@ -1,10 +1,10 @@
-;;; md-parse-block.el --- Locate Markdown paragraphs and fences -*- lexical-binding: t; -*-
+;;; md-parse-block.el --- Locate Markdown paragraphs, tables and fences -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; Resolve container prefixes once for inline parsing and fence rendering.
+;; Resolve container prefixes once for inline parsing and block rendering.
 ;; Record the physical source slices of each logical line so styling never
 ;; has to consume a list marker or a block quote prefix.
 
@@ -150,9 +150,10 @@ Return the new parents and residual indentation at the next token."
       (nreverse cells))))
 
 (defun md-parse-block--table-header (line)
-  "Return the cells of LINE if the current delimiter row matches it."
+  "Return LINE and the matching delimiter row as two lists of cell ranges."
   (when (and (looking-at-p (rx (any "|:-") (* (any "|: \t-")) line-end))
-             (save-excursion (search-forward "|" (pos-eol) t)))
+             ;; Plain hyphens alone form a Setext underline.
+             (save-excursion (re-search-forward "[|:]" (pos-eol) t)))
     (let ((columns (md-parse-block--row)))
       (when (cl-every (pcase-lambda (`(,start . ,end))
                         (string-match-p
@@ -163,14 +164,16 @@ Return the new parents and residual indentation at the next token."
         (save-excursion
           (goto-char (car line))
           (let ((header (md-parse-block--row)))
-            (and (= (length header) (length columns)) header)))))))
+            (and (not (looking-at-p (rx "|" (* blank) line-end)))
+                 (= (length header) (length columns))
+                 (list header columns))))))))
 
 (defun md-parse-block--scan ()
   "Collect paragraphs, headings, cells, fences and reference definitions."
   (goto-char (point-min))
   (let ((tab-width 4) (case-fold-search t)
         (references (make-hash-table :test #'equal))
-        parents paragraph html table blocks fences empty-item)
+        parents paragraph html table tables blocks fences empty-item)
     (cl-labels
      ((flush (&optional type)
         (when paragraph
@@ -209,7 +212,10 @@ Return the new parents and residual indentation at the next token."
                      empty-item (and (eolp) (numberp (car (last added))))
                      table nil))))
          (when (and table
-                    (or (eolp) (looking-at-p md-parse-inline--heading-or-break)))
+                    (or (eolp) (>= indent 4)
+                        (looking-at-p (rx "|" (* blank) line-end))
+                        (and (not (eq (char-after) ?=))
+                             (looking-at-p md-parse-inline--heading-or-break))))
            (setq table nil))
          (cond
           ((and (not html) (< indent 4)
@@ -233,13 +239,20 @@ Return the new parents and residual indentation at the next token."
             ((and paragraph (not lazy) (< indent 4)
                   (setq header (md-parse-block--table-header (car paragraph))))
              ;; Only the immediately preceding line is the table header.
-             (pop paragraph)
-             (flush)
-             (setq table (length header))
-             (cells header))
+             (let ((start (car (pop paragraph))))
+               (flush)
+               (setq table (list :type 'table :parents parents
+                                 :start start :end (pos-eol)
+                                 :width (length (car header))
+                                 :rows (reverse header)))
+               (push table tables)
+               (cells (car header))))
             (table
-             (let ((row (md-parse-block--row)))
-               (cells (seq-take row table))))
+             (let ((row (seq-take (md-parse-block--row)
+                                  (plist-get table :width))))
+               (push row (plist-get table :rows))
+               (setf (plist-get table :end) (pos-eol))
+               (cells row)))
             ((and paragraph (not lazy) (< indent 4)
                   (looking-at-p (rx (or (+ "=") (+ "-")) (* blank) line-end)))
              (flush 'heading))
@@ -257,15 +270,18 @@ Return the new parents and residual indentation at the next token."
              (push (list (point) (pos-eol) 0) paragraph)))
            (forward-line)))))
      (flush))
+    (dolist (node tables)
+      (setf (plist-get node :rows) (nreverse (plist-get node :rows))))
     (list :nodes (nreverse blocks) :fences (nreverse fences)
-          :references references)))
+          :tables (nreverse tables) :references references)))
 
 (defun md-parse-block-document ()
   "Return the cached Markdown document for the accessible region.
 Treat the result as read-only.  The :nodes list holds paragraphs, headings,
 cells and fences in source order.  The :fences index shares the same nodes.
+The :tables index groups cells by table and row for layout.
 The :references table contains the first definition of each normalized key.
-Each node records :type, :start, :end, :parents and logical :lines.
+Each leaf records :type, :start, :end, :parents and logical :lines.
 Parents are quote symbols or item widths, outermost first.  Each line
 is a (BEGIN END PADDING) source slice with an exclusive end position."
   (let ((key (list (buffer-chars-modified-tick) (point-min) (point-max))))
@@ -279,6 +295,14 @@ is a (BEGIN END PADDING) source slice with an exclusive end position."
 In addition to the fields in `md-parse-block-document', each fence has
 delimiter positions :open and :close (nil if unclosed) and :language."
   (plist-get (md-parse-block-document) :fences))
+
+(defun md-parse-block-tables ()
+  "Return read-only table nodes in source order for the accessible buffer.
+Each table records :parents, :width and :rows from header through delimiter
+and body.  Each row holds (BEGIN . END) cell ranges, excluding prefixes and
+pipes.  The :start and :end bounds span the original table from the first
+header character through the last row, excluding its final newline."
+  (plist-get (md-parse-block-document) :tables))
 
 (defun md-parse-block-body (node)
   "Return the logical text in NODE without container prefixes."

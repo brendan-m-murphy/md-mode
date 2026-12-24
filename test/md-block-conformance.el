@@ -186,8 +186,8 @@ Every @ marks a distinct probe, including those in protected text."
   (cl-loop for token in (md-block-conformance--tokens text t)
            collect (concat token ":" kind url)))
 
-(defun md-block-conformance--span (kind start end)
-  "Convert flat renderer bounds START to END to a KIND at depth zero.
+(defun md-block-conformance--span (kind start end &optional parents)
+  "Convert renderer bounds START to END to a KIND nested under PARENTS.
 Use one-based lines and inclusive UTF-8 byte columns like cmark-gfm.
 The renderer includes leading indentation and, for fences, a newline."
   (save-excursion
@@ -197,7 +197,9 @@ The renderer includes leading indentation and, for fences, a newline."
           (column (1+ (- (position-bytes (point)) (position-bytes (pos-bol))))))
       (goto-char end)
       (when (eq (char-before) ?\n) (backward-char))
-      (list kind 0 line column (line-number-at-pos)
+      (list kind (cl-loop for parent in parents
+                          sum (if (eq parent 'quote) 1 2))
+            line column (line-number-at-pos)
             (- (position-bytes (point)) (position-bytes (pos-bol)))))))
 
 (defun md-block-conformance--renderer ()
@@ -208,16 +210,14 @@ The renderer includes leading indentation and, for fences, a newline."
     (append (cl-loop for block in blocks
                      for (start . end) in ranges
                      for node = (alist-get :fence block)
-                     for span = (md-block-conformance--span
-                                 "fence" (or (plist-get node :open) start) end)
-                     do (setf (cadr span)
-                              (cl-loop for parent in (plist-get node :parents)
-                                       sum (if (eq parent 'quote) 1 2)))
-                     collect span)
+                     collect (md-block-conformance--span
+                              "fence" (or (plist-get node :open) start) end
+                              (plist-get node :parents)))
             (cl-loop for table in tables
                      collect (md-block-conformance--span
                               "table" (plist-get table :start)
-                              (plist-get table :end))))))
+                              (plist-get table :end)
+                              (plist-get table :parents))))))
 
 (defun md-block-conformance--actual (source probes)
   "Project the current scanner's prose ranges and optional PROBES in SOURCE."
@@ -258,7 +258,7 @@ The renderer includes leading indentation and, for fences, a newline."
 ;; Both results start with (GROUPS STYLES BLOCKS).  Only the reference
 ;; appends raw prose leaves.  BLOCKS are preorder records with a type,
 ;; depth, start line and column, and end line and column.  Renderer
-;; records are flat and limited to fences and tables.
+;; records cover fences and tables, with parents in the opt-in parser.
 (defun md-block-conformance--expected (probes)
   "Read a document from the adapter and project text and optional PROBES."
   (let (leaves styles blocks)
@@ -628,31 +628,42 @@ With GUARD, report all changes and fail on any regression."
       (should (string-search message report)))))
 
 (ert-deftest md-block-conformance-preview ()
-  "Exercise both previews and restore exact source on the review examples."
-  (dolist (parser '(regexp elisp))
-    (cl-loop for source in md-block-conformance--review
-             for number from 1
-             do (ert-info ((format "%s review:%d" parser number))
-                  (with-temp-buffer
-                    (insert source)
-                    (md-mode)
-                    (setq-local md-mode-inline-parser parser)
-                    (let ((md-render-render-functions nil))
-                      (md-mode-render))
-                    ;; Record the four current misses and a working control.
-                    (let ((panel (text-property-not-all
-                                  1 (point-max) 'md-render-source-block-body nil))
-                          (table (text-property-not-all
-                                  1 (point-max) 'md-render-table-source nil)))
-                      (should (eq (and panel t) (or (= number 1) (= number 5))))
-                      (should (eq (and table t) (= number 5)))
-                      (goto-char (point-min))
-                      (pcase number
-                        (1 (should (search-forward "## Next" nil t)))
-                        (2 (should-not (search-forward "# not a heading" nil t)))
-                        (5 (should-not (search-forward "## Next" nil t)))))
-                    (md-mode-show-source)
-                    (should (equal (buffer-string) source)))))))
+  "Check the issue examples with both block and inline parser settings."
+  (dolist (block '(regexp elisp))
+    (dolist (inline '(regexp elisp))
+      (cl-loop for source in md-block-conformance--review
+               for number from 1
+               do (ert-info ((format "%s/%s review:%d" block inline number))
+                    (with-temp-buffer
+                      (insert source)
+                      (md-mode)
+                      (setq-local md-mode-inline-parser inline
+                                  md-render-block-parser block)
+                      (let ((md-render-render-functions nil))
+                        (md-mode-render))
+                      (let ((parsed (eq block 'elisp))
+                            (panel (text-property-not-all
+                                    1 (point-max) 'md-render-source-block-body nil))
+                            (table (text-property-not-all
+                                    1 (point-max) 'md-render-table-source nil)))
+                        (should (equal (and panel t)
+                                       (if parsed (/= number 4)
+                                         (or (= number 1) (= number 5)))))
+                        (should (equal (and table t)
+                                       (if parsed (not (memq number '(2 3)))
+                                         (= number 5))))
+                        (goto-char (point-min))
+                        (pcase number
+                          (1 (should (eq parsed
+                                         (not (search-forward "## Next" nil t)))))
+                          (2 (should (eq parsed
+                                         (and (search-forward
+                                               "# not a heading" nil t) t))))
+                          (5 (should-not (search-forward "## Next" nil t)))))
+                      (should (equal source (md-render-reconstruct
+                                             (point-min) (point-max))))
+                      (md-mode-show-source)
+                      (should (equal (buffer-string) source))))))))
 
 (defun md-block-conformance--differences (reference detected)
   "List missing, extra and unmet depth expectations in REFERENCE and DETECTED.
@@ -720,8 +731,8 @@ alone clears the missing entry without introducing a new failure."
      (should (equal (md-block-conformance--spans expected "fence")
                     '(("fence" 1 1 3 2 5)))))))
 
-(ert-deftest md-block-conformance-parsed-fences ()
-  "Check every fence against the reference and guard earlier successes."
+(ert-deftest md-block-conformance-parsed-blocks ()
+  "Check fences and tables against the reference and guard earlier successes."
   (let* ((md-render-block-parser 'elisp)
          (baseline (with-temp-buffer
                      (insert-file-contents
@@ -733,9 +744,11 @@ alone clears the missing entry without introducing a new failure."
           (md-block-conformance--scores
            1 512
            (lambda (case expected actual)
-             (unless (equal (md-block-conformance--spans expected "fence")
-                            (md-block-conformance--spans actual "fence"))
-               (push (format "%s:%d" (car case) (cadr case)) mismatches))))))
+             (dolist (kind '("fence" "table"))
+               (unless (equal (md-block-conformance--spans expected kind)
+                              (md-block-conformance--spans actual kind))
+                 (push (format "%s:%d %s" (car case) (cadr case) kind)
+                       mismatches)))))))
     (princ "\nOpt-in Elisp blocks\n")
     (md-block-conformance--summary scores)
     (let ((actual (md-block-conformance--baseline scores))
@@ -749,8 +762,28 @@ alone clears the missing entry without introducing a new failure."
         (princ (md-block-conformance--changes previous actual))
         (ert-fail "Opt-in block baseline changed")))
     (when mismatches
-      (ert-fail (concat "Fence mismatches in "
+      (ert-fail (concat "Block mismatches in "
                         (string-join (nreverse mismatches) ", "))))))
+
+(ert-deftest md-block-conformance-table-round-trips ()
+  "Render every generated table and reconstruct without a snapshot."
+  (let ((md-render-render-functions nil))
+    (cl-loop for number from 1 to 512
+             for source = (md-block-conformance--generate 'tables number 1)
+             do (dolist (parser '(regexp elisp))
+                  (ert-info ((format "%s tables:%d" parser number))
+                    (with-temp-buffer
+                      (insert source)
+                      (md-mode)
+                      (setq-local md-mode-inline-parser parser
+                                  md-render-block-parser 'elisp)
+                      (let ((count (length (md-parse-block-tables))))
+                        (md-mode-render)
+                        (should (= count (length md-mode--table-widgets))))
+                      (should (equal source (md-render-reconstruct
+                                             (point-min) (point-max))))
+                      (md-mode-show-source)
+                      (should (equal source (buffer-string)))))))))
 
 (ert-deftest md-block-conformance-fence-round-trips ()
   "Restore all generated fence documents with either inline preview."

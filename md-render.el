@@ -98,6 +98,11 @@ Use it on fresh source, before any markup has been rendered."
                (source-ranges (md-render-sort-ranges
                                (md-render--block-ranges
                                 (alist-get :source-blocks context))))
+               (tables (when (and md-render-prettify-tables
+                                  (eq md-render-block-parser 'elisp))
+                         (mapcar #'md-render--track-table
+                                 (md-render--find-tables source-ranges))))
+               (md-render--rewrite-regions (md-render--table-regions tables))
                (results (when md-render-render-functions
                           (md-render--run-render-functions context)))
                (avoid-ranges (md-render-sort-ranges
@@ -122,10 +127,14 @@ Use it on fresh source, before any markup has been rendered."
           (md-render--style-callouts avoid-ranges)
           (md-render--style-blockquotes avoid-ranges)
           (if (eq md-render-block-parser 'elisp)
-              (md-render--style-parsed-blocks blocks highlight-blocks)
-            (md-render--style-source-blocks highlight-blocks))
-          (md-render--style-tables :avoid-ranges source-ranges
-                                   :defer defer-tables)
+              (progn
+                ;; Replacing a panel can move the next line's first marker.
+                (md-render--style-tables tables defer-tables)
+                (md-render--style-parsed-blocks blocks highlight-blocks))
+            (md-render--style-source-blocks highlight-blocks)
+            (when md-render-prettify-tables
+              (md-render--style-tables (md-render--find-tables source-ranges)
+                                       defer-tables)))
           (md-render--annotate-list-lines avoid-ranges)
           (md-render--mirror-faces (point-min) (point-max))
           (put-text-property (point-min) (point-max) 'yank-handler
