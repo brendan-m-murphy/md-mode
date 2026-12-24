@@ -233,6 +233,10 @@ unresolvable images stay literal."
             (alt (match-string 1))
             (url (md-render--link-markup-url))
             (inherited (text-properties-at start))
+            ;; An enclosing link owns both RET and mouse clicks, even
+            ;; when the image becomes a local file or fallback text.
+            (link-map (and (md-render-link-url-at-point start)
+                           (plist-get inherited 'keymap)))
             (placeholder (if (string-empty-p alt)
                              (apply #'propertize " " inherited)
                            alt))
@@ -243,7 +247,7 @@ unresolvable images stay literal."
            (add-text-properties
             start new-end
             `(display ,(md-render--file-image file)
-                      keymap ,(md-render--visit-map file)
+                      keymap ,(or link-map (md-render--visit-map file))
                       mouse-face highlight))
            new-end))
         ((string-match-p "\\`https?://" url)
@@ -255,7 +259,8 @@ unresolvable images stay literal."
            (add-face-text-property start new-end 'md-render-link)
            (add-text-properties
             start new-end
-            `(keymap ,(md-render--link-map url) mouse-face highlight))
+            `(keymap ,(or link-map (md-render--link-map url))
+                     mouse-face highlight))
            new-end)))))))
 
 (defun md-render--style-image-paths (avoid-ranges)

@@ -343,7 +343,7 @@ CLOSE-END bound the closing one.  LANGUAGE labels the panel, and the
 body is fontified in its mode when HIGHLIGHT is non-nil.  A parsed
 LOGICAL-BODY replaces the slice between BODY-START and CLOSE-START.
 Keep the container markers in LABEL-PREFIX outside the copyable body."
-  (let* ((source (buffer-substring-no-properties open-start close-end))
+  (let* ((source (md-render-reconstruct open-start close-end))
          (body (or logical-body
                    (buffer-substring-no-properties body-start (1- close-start))))
          (styled (if highlight (md-render--highlight-code body language) body))

@@ -32,20 +32,29 @@
 
 (require 'cl-lib)
 (require 'md-render-core)
+(require 'rx)
 
 ;;;; Replacing markup
 
 (defun md-render--replace-markup (start end text)
   "Replace START to END with TEXT and return the end of the new text.
-The original Markdown is stored on the new text unless the character at
-START already carried a stored source."
-  (let ((source (unless (get-text-property start 'md-render-source)
-                  (md-render-reconstruct start end))))
+Keep any stored source runs touched by the replacement intact."
+  ;; A run has just one original, even when another pass rewrites only
+  ;; part of it.  Reconstruct and retag the whole span, including the
+  ;; untouched ends, so that each original contributes exactly once.
+  (let* ((left (if (get-text-property start 'md-render-source)
+                   (previous-single-property-change
+                    (1+ start) 'md-render-source nil (point-min))
+                 start))
+         (right (if (get-text-property (1- end) 'md-render-source)
+                    (next-single-property-change
+                     (1- end) 'md-render-source nil (point-max))
+                  end))
+         (source (md-render-reconstruct left right)))
     (goto-char start)
     (delete-region start end)
     (insert text)
-    (when source
-      (put-text-property start (point) 'md-render-source source))
+    (put-text-property left (+ (point) (- right end)) 'md-render-source source)
     (point)))
 
 (defun md-render--rewrite-matches (regexp group avoid-ranges function)
@@ -94,11 +103,14 @@ Matches inside AVOID-RANGES are skipped.  Return non-nil on change."
   (md-render--rewrite-matches
    regexp 1 avoid-ranges
    (lambda ()
-     (let* ((start (match-beginning 1))
-            (inner (match-string 2))
-            (end (md-render--replace-markup start (match-end 1) inner)))
-       (add-face-text-property start end face)
-       end))))
+     (let ((start (match-beginning 1))
+           (end (match-end 1)))
+       ;; A list bullet must not pair with a star inside inline code.
+       (unless (or (md-render-in-avoid-range-p start (1+ start) avoid-ranges)
+                   (md-render-in-avoid-range-p (1- end) end avoid-ranges))
+         (let ((new-end (md-render--replace-markup start end (match-string 2))))
+           (add-face-text-property start new-end face)
+           new-end))))))
 
 (defun md-render--style-emphasis (avoid-ranges)
   "Repeat emphasis rendering until the buffer is stable.
@@ -204,8 +216,13 @@ Group 1 is the label.  The destination is either an angle-bracketed
 path in group 2, which may contain spaces and parentheses, or a bare
 destination in group 3.  When AS-IMAGE? is non-nil, match image markup
 with a leading `!', whose label may be empty."
-  (concat (if as-image? "!\\[\\([^]]*\\)\\]" "\\[\\([^]]+\\)\\]")
-          "(\\(?:<\\([^<>\n]*\\)>\\|\\([^)]+\\)\\))"))
+  ;; Allow a nested pair (e.g. a linked badge).  An unmatched opening
+  ;; bracket must not swallow the next link and any intervening blocks.
+  (rx-let ((label-char (or (seq "\\" nonl) (not (any "[]\\"))))
+           (item (or label-char (seq "[" (* label-char) "]"))))
+    (concat (if as-image? "!\\[" "\\[")
+            (if as-image? (rx (group (* item))) (rx (group (+ item))))
+            "\\](\\(?:<\\([^<>\n]*\\)>\\|\\([^)]+\\)\\))")))
 
 (defun md-render--link-markup-url ()
   "Return the destination of the last link markup match."
