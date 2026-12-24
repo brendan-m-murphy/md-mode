@@ -38,12 +38,35 @@ side found at least one of these blocks, including false positives.
 Removing false positives changes the denominators. Among the 512
 generated fence documents, 497 contain fences according to cmark-gfm.
 The opt-in parser matches the locations and depths in all 497 and
-finds no fences in the other 15. Grouping improves from 401 to 464
-and formatting from 416 to 481. Across all generated families, the new
-totals are 2,634 for groups, 3,005 for styles and 2,592 for both.
-In a second run with seed 42, the parser matched all 1,964 documents
-with fences and found no extra fences across 16,384 generated inputs.
-The scanner tables below describe the default configuration.
+finds no fences in the other 15.
+
+### Opt-in paragraph results
+
+The same pass now supplies logical prose to the Elisp inline parser.
+Here is the comparison with the earlier opt-in fence pass at `a091818`,
+using seed 1 and 512 documents per generated family.
+
+| Check | Fence pass | Shared paragraph pass |
+|---|---:|---:|
+| Upstream groups | 336/360 | 354/360 |
+| Generated groups | 2,634/4,096 | 3,925/4,096 |
+| Generated styles | 3,005/4,096 | 4,027/4,096 |
+| Generated groups and styles | 2,592/4,096 | 3,925/4,096 |
+| Pandoc document groups | 20/20 | 20/20 |
+
+No previously matching group or style check regressed in these inputs.
+All 304 examples from the block sections of the CommonMark spec match
+on the grouping projection. This leaves six differences in extension
+and regression fixtures. In the generated corpus, 130 table cases and
+41 footnote cases differ. The other six families match on both checks.
+A separate seed 42 run matched both checks in 15,690 of 16,384 documents
+and all 1,964 fence positions and depths.
+
+These checks measure different things. The parser can split a header
+and cells correctly while the renderer misses the table. Renderer
+positions still differ in all 299 generated table cases where either
+side detected a table. The scanner tables below describe the default
+configuration.
 
 When a fence ends implicitly at the edge of a quote or list item,
 cmark-gfm can finalize it on the following line. The adapter caps its
@@ -94,7 +117,7 @@ entry and an unmet `depth` entry. Locating it with a flat detector clears
 the first entry. Reporting its correct depth clears the second. A new
 miss fails the test even when a fix elsewhere cancels it out.
 
-## Scanner examples
+## Default scanner examples
 
 **Quotes and tables** account for 627 of the 1,156 generated documents
 with formatting differences (54.2%). Three examples show why it helps
@@ -110,9 +133,9 @@ to check boundaries and formatting separately.
   sides group the same words together. The scanner passes the quote
   prefix to inline parsing, which loses the link to `/quote`.
 
-A future block parser will need to preserve both logical paragraph text
-and its mapping back to source positions. These examples cover lazy
-continuations, quote prefixes in wrapped links and table column counts.
+The opt-in pass now matches all three examples. It preserves paragraph
+continuations, removes quote prefixes from logical text and checks that
+the header and delimiter have the same number of columns.
 
 ## What the suite measures
 
@@ -124,7 +147,8 @@ are put back in source order. Cells on the same line keep their order.
 The adapter runs once for the batch and reads the fixtures as data.
 
 The [ERT suite](md-block-conformance.el) compares those groups with the
-source ranges returned by `md-parse-inline--blocks`. It also checks that
+default ranges from `md-parse-inline--blocks` or the logical prose in
+`md-parse-block-document` for the opt-in pass. It also checks that
 the Elisp scanner leaves the source untouched. A match requires every
 group in the document to agree in order and contents.
 
@@ -220,7 +244,9 @@ sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'quotes 5 42
 
 The suite checks the default results against the recorded baseline.
 It then checks every opt-in fence span and depth against the live
-reference and reports any regressions from the default. Both inline
+reference and reports any regressions from the default. A separate
+[opt-in baseline](block-elisp-baseline.txt) tracks per-case gains beyond
+the default and catches regressions that aggregate totals hide. Both inline
 previews must reconstruct all 512 generated fence inputs exactly.
 
 Each [baseline](block-baseline.txt) row starts with the family and
@@ -247,6 +273,9 @@ Replay changed IDs and inspect both diffs before updating the baselines.
 candidate=$(mktemp)
 sh test/run-block-conformance.sh -f md-block-conformance-dump > "$candidate"
 diff -u test/block-baseline.txt "$candidate"
+sh test/run-block-conformance.sh --eval "(setq-default md-render-block-parser 'elisp)" \
+  -f md-block-conformance-dump > "$candidate"
+diff -u test/block-elisp-baseline.txt "$candidate"
 sh test/run-block-conformance.sh -f md-block-conformance-document-diff > "$candidate"
 diff -u test/block-documents.txt "$candidate"
 ```

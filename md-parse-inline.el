@@ -543,9 +543,10 @@ Allow continuation markers in a QUOTED definition."
                           (seq (or (+ "=") (+ "-") (>= 3 "*") (>= 3 "_"))
                                (* blank) line-end))))))))
 
-(defun md-parse-inline--read-definition (references quoted)
+(defun md-parse-inline--read-definition (references quoted &optional bounded)
   "Record a definition in REFERENCES and return its final line end.
-Allow quote prefixes on continuation lines when QUOTED."
+Allow quote prefixes on continuation lines when QUOTED.
+With BOUNDED input the block parser has already delimited the paragraph."
   (save-excursion
     (when (looking-at md-parse-inline--definition)
       (let ((start (point))
@@ -559,7 +560,8 @@ Allow quote prefixes on continuation lines when QUOTED."
                                           label)))
                     (key (md-parse-inline--key label))
                     (url (md-parse-inline--target t quoted))
-                    ((md-parse-inline--definition-block-p start (point) quoted)))
+                    ((or bounded
+                         (md-parse-inline--definition-block-p start (point) quoted))))
           (unless (gethash key references)
             (puthash key url references))
           (point))))))
@@ -726,22 +728,76 @@ lines so indentation is measured from the enclosing item."
       (flush))
     (nreverse blocks)))
 
-(defun md-parse-inline (&optional fence-parser)
+;;;; Logical paragraphs
+
+(defun md-parse-inline--project (span)
+  "Split logical SPAN into source slices using each line's offset."
+  (pcase-let ((`(,kind ,begin ,left ,right ,end . ,extra) span)
+              (parts nil))
+    (while (< begin end)
+      (let ((offset (get-text-property begin 'md-parse-offset))
+            (next (next-single-property-change begin 'md-parse-offset nil end)))
+        (when offset
+          (push (cl-list* kind (+ offset begin)
+                          (+ offset (min next (max begin left)))
+                          (+ offset (min next (max begin right)))
+                          (+ offset next) extra)
+                parts))
+        (setq begin next)))
+    (nreverse parts)))
+
+(defun md-parse-inline--node-spans (node references)
+  "Parse NODE with REFERENCES and map logical spans to physical positions."
+  (let ((lines (plist-get node :lines)))
+    ;; Most paragraphs are a single contiguous slice.  Only construct
+    ;; logical text when a continuation actually skips a source prefix.
+    (if (cl-loop for (line next) on lines
+                 always (and (zerop (nth 2 line))
+                             (or (null next) (= (1+ (cadr line)) (car next)))))
+        (save-restriction
+          (narrow-to-region (plist-get node :start) (plist-get node :end))
+          (md-parse-inline--paragraph references))
+      (let ((source (current-buffer)))
+        (with-temp-buffer
+          (pcase-dolist (`(,begin ,end ,padding) lines)
+            (unless (bobp) (insert "\n"))
+            (insert (make-string padding ?\s))
+            (let ((start (point)))
+              (insert (with-current-buffer source
+                        (buffer-substring-no-properties begin end)))
+              (put-text-property start (point) 'md-parse-offset (- begin start))))
+          (cl-mapcan #'md-parse-inline--project
+                     (md-parse-inline--paragraph references)))))))
+
+(autoload 'md-parse-block-document "md-parse-block")
+
+(defun md-parse-inline (&optional block-parser)
   "Parse inline Markdown in the accessible buffer without changing it.
-Optional FENCE-PARSER supplies ordered fence nodes for the buffer.
+Use the shared document when BLOCK-PARSER is `elisp' or the original
+`md-parse-block-fences' callback.  With nil or `regexp', use the default
+scanner.  Other callbacks supply fence nodes to that scanner.
 Return spans (KIND BEGIN LEFT RIGHT END [URL]).  BEGIN and END bound
 the markup, LEFT and RIGHT bound the content.  All ranges use exclusive
 end positions.  KIND is one of em, strong, strike or link.  Nested
-spans precede their parents.  Only links include a URL."
+spans precede their parents.  Only links include a URL.  A span crossing
+a container prefix yields separate source slices.  A slice containing
+only delimiters has equal LEFT and RIGHT."
   (save-excursion
     (save-match-data
-      (let* ((case-fold-search t)
-             (references (make-hash-table :test #'equal))
-             (blocks (md-parse-inline--blocks references fence-parser)))
-        (cl-loop for (start . end) in blocks
-                 append (save-restriction
-                          (narrow-to-region start end)
-                          (md-parse-inline--paragraph references)))))))
+      (let ((case-fold-search t))
+        (if (memq block-parser '(elisp md-parse-block-fences))
+            (let* ((document (md-parse-block-document))
+                   (references (plist-get document :references)))
+              (cl-loop for node in (plist-get document :nodes)
+                       unless (eq (plist-get node :type) 'fence)
+                       append (md-parse-inline--node-spans node references)))
+          (let ((references (make-hash-table :test #'equal))
+                (fences (unless (eq block-parser 'regexp) block-parser)))
+            (cl-loop for (start . end)
+                     in (md-parse-inline--blocks references fences)
+                     append (save-restriction
+                              (narrow-to-region start end)
+                              (md-parse-inline--paragraph references)))))))))
 
 (provide 'md-parse-inline)
 ;;; md-parse-inline.el ends here

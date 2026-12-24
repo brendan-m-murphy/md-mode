@@ -262,11 +262,14 @@ with a leading `!', whose label may be empty."
 (defun md-render--style-span (span)
   "Apply the faces, hidden markup and link properties for SPAN."
   (pcase-let ((`(,kind ,begin ,left ,right ,end . ,extra) span))
-    (when (< left right)
+    ;; A continuation may contain only the hidden destination.  Leave
+    ;; an ordinary empty link label visible, as in the original parser.
+    (when (or (< left right) (= left begin) (= right end))
       (when (< begin left)
         (put-text-property begin left 'display ""))
       (when (< right end)
-        (put-text-property right end 'display ""))
+        (put-text-property right end 'display "")))
+    (when (< left right)
       (add-face-text-property
        left right (pcase kind
                     ('link 'md-render-link)
@@ -284,9 +287,7 @@ with a leading `!', whose label may be empty."
 
 (defun md-render-elisp-inline ()
   "Style links and emphasis in the accessible source using Elisp."
-  (let* ((parser (when (eq md-render-block-parser 'elisp)
-                   #'md-parse-block-fences))
-         (spans (md-parse-inline parser)))
+  (let ((spans (md-parse-inline md-render-block-parser)))
     (with-silent-modifications
       (remove-text-properties (point-min) (point-max)
                               '(face nil font-lock-face nil keymap nil mouse-face nil))
