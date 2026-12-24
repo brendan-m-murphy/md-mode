@@ -3,7 +3,7 @@
 With default fence detection, the Elisp scanner agreed with cmark-gfm
 on prose grouping in **339 of 360 upstream examples** (94.2%).
 Deliberately awkward combinations of blocks
-were harder. In 4,096 generated documents, **62.8%** matched on grouping
+were harder. In 4,096 generated documents, **64.5%** matched on grouping
 and **71.8%** matched on the formatting of marked words.
 
 These are results for [the default scanner](../md-parse-inline.el).
@@ -42,17 +42,10 @@ finds no fences in the other 15.
 
 ### Opt-in paragraph results
 
-The same pass now supplies logical prose to the Elisp inline parser.
-Here is the comparison with the earlier opt-in fence pass at `a091818`,
-using seed 1 and 512 documents per generated family.
-
-| Check | Fence pass | Shared paragraph pass |
-|---|---:|---:|
-| Upstream groups | 336/360 | 357/360 |
-| Generated groups | 2,634/4,096 | 3,953/4,096 |
-| Generated styles | 3,005/4,096 | 4,055/4,096 |
-| Generated groups and styles | 2,592/4,096 | 3,953/4,096 |
-| Pandoc document groups | 20/20 | 20/20 |
+With seed 1 and 512 documents per generated family, the opt-in parser
+matches cmark-gfm on upstream prose grouping in 357 of 360 examples.
+It matches both grouping and formatting in 4,055 of 4,096 generated
+documents and grouping in all 20 Pandoc files.
 
 All 304 examples from the block sections of the CommonMark spec match
 on prose grouping. The three remaining differences involve footnotes
@@ -62,11 +55,9 @@ upstream cases and loses one previous match at `extensions:25`. There,
 cmark-gfm drops a definition whose reference it cannot resolve. The old
 scanner skipped that text as indented code.
 
-In the generated corpus, 102 table cases and 41 footnote cases differ.
-The other six families match on both checks. No generated grouping or
-formatting checks regressed in either run.
-A separate seed 42 run matched both checks in 15,822 of 16,384 documents
-and all 1,964 fence positions and depths.
+The 41 generated differences all involve footnotes. A separate seed 42
+run matched both checks in 16,206 of 16,384 documents and all 1,964
+fence positions and depths.
 
 These checks measure different things. The parser can split a header
 and cells correctly while the renderer misses the table. Renderer
@@ -96,6 +87,13 @@ the preceding paragraph’s start. The adapter subtracts the row count
 It reads the header column from that source line after indentation and
 quote prefixes. All 259 reference tables have a delimiter on the next
 line, including 229 generated tables.
+
+cmark-gfm gives the preceding paragraph no source position when it
+splits a table out of that paragraph. Sorting by line number moved this
+text before earlier prose. The adapter recovers the paragraph start from
+its table sibling before sorting. With the parser unchanged at `ec489e5`,
+this corrects 102 opt-in and 69 default grouping results for seed 1.
+Formatting and renderer positions are unaffected.
 
 **Preview checks** cover the four examples in issue order and a working
 fence, heading and table. They exercise `md-mode-render` with both
@@ -204,15 +202,15 @@ faces. These stress tests do not estimate error rates on everyday files.
 | Quotes | 512 | 123 | 125 | 84 |
 | Fences | 512 | 401 | 416 | 401 |
 | HTML | 512 | 384 | 403 | 384 |
-| Tables | 512 | 83 | 272 | 83 |
+| Tables | 512 | 152 | 272 | 152 |
 | References | 512 | 403 | 437 | 400 |
 | Headings and breaks | 512 | 393 | 421 | 393 |
 | Footnotes | 512 | 405 | 440 | 405 |
-| **Total** | **4,096** | **2,571** | **2,940** | **2,529** |
+| **Total** | **4,096** | **2,640** | **2,940** | **2,598** |
 
-Of the 4,096 documents, 411 differed only on groups, 42 only on styles
+Of the 4,096 documents, 342 differed only on groups, 42 only on styles
 and 1,114 on both. A second run with seed 42 and 2,048 documents per family matched
-on groups in 10,137 of 16,384 (61.9%) and on styles in 11,580 (70.7%).
+on groups in 10,398 of 16,384 (63.5%) and on styles in 11,580 (70.7%).
 
 ## Run and replay
 

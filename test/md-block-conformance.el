@@ -589,6 +589,14 @@ With GUARD, report all changes and fail on any regression."
     (should (eq ?D (md-block-conformance--view-result
                     '(nil nil (("fence" 1 1 1 3 3))) flat)))))
 
+(ert-deftest md-block-conformance-table-source-order ()
+  "Keep earlier prose ahead of a paragraph split off before a table."
+  (md-block-conformance--compare
+   '((spec 1 "first\n\nsecond\nthird\na | b\n-|-\nc | d\n"))
+   (lambda (_ expected _actual)
+     (should (equal (car expected)
+                    '(("first") ("second" "third") ("a") ("b") ("c") ("d")))))))
+
 (ert-deftest md-block-conformance-table-after-paragraph ()
   "Locate a table and its header after prose, including in a quote."
   (md-block-conformance--compare
