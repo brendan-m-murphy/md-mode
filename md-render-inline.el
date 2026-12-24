@@ -36,6 +36,10 @@
 
 ;;;; Replacing markup
 
+(defvar md-render--rewrite-regions nil
+  "Allowed rewrite ranges during a table-aware render, or nil for all.
+Each cell is separate so a replacement cannot swallow a cell boundary.")
+
 (defun md-render--replace-markup (start end text)
   "Replace START to END with TEXT and return the end of the new text.
 Keep any stored source runs touched by the replacement intact."
@@ -71,12 +75,17 @@ when FUNCTION rewrote anything."
       (let* ((start (match-beginning group))
              (end (match-end group))
              (range (md-render-in-avoid-range-p start end avoid-ranges)))
-        (if range
-            (goto-char (max end (cdr range)))
+        (cond
+         (range (goto-char (max end (cdr range))))
+         ((and md-render--rewrite-regions
+               (not (md-render-in-avoid-range-p
+                     start end md-render--rewrite-regions)))
+          (goto-char end))
+         (t
           (let ((next (funcall function)))
             (when next
               (setq changed t))
-            (goto-char (or next end))))))
+            (goto-char (or next end)))))))
     changed))
 
 ;;;; Emphasis
@@ -151,17 +160,12 @@ one layer per round."
        (unless (save-excursion
                  (goto-char start)
                  (looking-at-p "[ \t]*#+\\(?:[ \t]\\|$\\)"))
-         (let ((title (buffer-substring start title-end))
-               (source (md-render-reconstruct start newline))
-               (newline-properties (md-render--carry-properties newline)))
-           (goto-char start)
-           (delete-region start (1+ newline))
-           (insert title)
-           (let ((end (point)))
-             (insert (apply #'propertize "\n" newline-properties))
-             (md-render--mark-heading start end level)
-             (put-text-property start end 'md-render-source source)
-             (point))))))))
+         (let ((source (md-render-reconstruct start newline)))
+           ;; Retain the final newline and markers on the following line.
+           (delete-region title-end newline)
+           (md-render--mark-heading start title-end level)
+           (put-text-property start title-end 'md-render-source source)
+           (1+ title-end)))))))
 
 (defun md-render--style-atx-headings (avoid-ranges)
   "Render `#' headings outside AVOID-RANGES."
@@ -200,6 +204,9 @@ one layer per round."
            (body-end (alist-get :end body)))
       (when (and (alist-get :complete span)
                  (< body-start body-end)
+                 (or (not md-render--rewrite-regions)
+                     (md-render-in-avoid-range-p
+                      start end md-render--rewrite-regions))
                  (not (md-render-in-avoid-range-p start end avoid-ranges)))
         (let ((new-end (md-render--replace-markup
                         start end (buffer-substring body-start body-end))))

@@ -20,6 +20,8 @@ flowchart TD
     Blocks -->|Paragraph slices and definitions| Parser
     Blocks -->|Fence index| Fences["md-parse-block-fences"]
     Fences -->|Code bodies and source bounds| Native
+    Blocks -->|Table index| Rows["md-parse-block-tables"]
+    Rows -->|Rows and cell bounds| Native
     Render --> Choice{"Inline parser"}
     Choice -->|Default| Regex["Original regexp passes"]
     Choice -->|Elisp| Parser["md-parse-inline"]
@@ -49,7 +51,7 @@ other native passes. The editable view still uses Font Lock.
 | Module | Responsibility |
 | --- | --- |
 | [md-mode.el](../../md-mode.el) | Choose the preview per buffer, switch views and attach table widgets. |
-| [md-parse-block.el](../../md-parse-block.el) | Track ordered containers and collect prose, reference definitions and fences with source positions. |
+| [md-parse-block.el](../../md-parse-block.el) | Track ordered containers and collect prose, reference definitions, tables and fences with source positions. |
 | [md-parse-inline.el](../../md-parse-inline.el) | Resolve links and emphasis, map logical spans to source positions and retain the default scanner. |
 | [md-parse-entities.el](../../md-parse-entities.el) | Supply named HTML references on demand for link destinations. |
 | [md-render-pandoc.el](../../md-render-pandoc.el) | Run the optional Pandoc reader and convert HTML source positions to buffer positions. |
@@ -76,8 +78,17 @@ definition.
 
 The renderer uses the logical fence body for a panel or media backend
 and keeps the physical source for reconstruction. Source navigation
-and folding use the same original positions. Table layout still detects
-rows independently.
+and folding use the same original positions.
+
+The `:tables` index records each table’s bounds, parent path, column
+count and rows of cell ranges. The first two rows are the header and
+delimiter. Inline parsing and layout use the same cell boundaries,
+including when a row omits its outer pipes. The renderer copies ranges
+into markers before replacing inline code or links. Replacements stay
+within one cell. Once styling finishes, the widget keeps offsets into
+its styled string so resizing can lay out the same cells again.
+The original source includes container prefixes and surplus cells
+that the grid omits.
 
 ### The inline parser contract
 
@@ -150,7 +161,7 @@ renderer’s fence and table spans. The suite also checks that switching
 back from either preview restores the original source on the issue
 examples. cmark-gfm runs only in the test suite.
 
-The next step is to group cells into table nodes and use their source
-bounds for the renderer, including tables with omitted outer pipes.
-Keeping this interface independent of TextUI would also make a later
-library extraction possible if a second consumer needs it.
+The table pass targets fresh source in the preview. Source editing
+commands and incremental extension of a displayed table still use
+separate logic. The default detector retains its streaming behavior.
+The block parser stays independent of TextUI.

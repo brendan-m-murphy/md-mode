@@ -92,7 +92,22 @@ Rows inside AVOID-RANGES or starting with frozen text end the table."
             line (1+ end)))
     (cons end rows)))
 
+(autoload 'md-parse-block-tables "md-parse-block")
+
 (defun md-render--find-tables (&optional avoid-ranges)
+  "Return tables in source order outside AVOID-RANGES.
+The Elisp parser supplies source bounds and cell ranges before styling.
+The default detector collects styled strings after other passes."
+  (if (eq md-render-block-parser 'elisp)
+      (cl-loop for node in (md-parse-block-tables)
+               for start = (plist-get node :start)
+               unless (or (get-text-property start 'md-render-frozen)
+                          (md-render-in-avoid-range-p
+                           start (plist-get node :end) avoid-ranges))
+               collect node)
+    (md-render--regexp-tables avoid-ranges)))
+
+(defun md-render--regexp-tables (avoid-ranges)
   "Return the tables to render in the buffer, in buffer order.
 Each table is a plist with `:start', `:end' and `:source'.  A rendered
 table followed by newly streamed rows is returned with those rows
@@ -135,19 +150,84 @@ appended to its stored source.  AVOID-RANGES are skipped."
   "Return non-nil when the buffer has a Markdown table to render."
   (and (md-render--find-tables) t))
 
+(defun md-render--track-table (node)
+  "Track the source and cells of NODE through inline replacements.
+Starts stay before inserted text and ends advance over it.  Keep all
+markers out of the cached document."
+  (let ((start (plist-get node :start))
+        (end (plist-get node :end)))
+    (list :start (copy-marker start) :end (copy-marker end t)
+          :original (md-render-reconstruct start end)
+          :rows (cl-loop for row in (plist-get node :rows)
+                         collect (cl-loop for (left . right) in row
+                                          collect (cons (copy-marker left)
+                                                        (copy-marker right t)))))))
+
+(defun md-render--table-regions (tables)
+  "Return ordered marker ranges for individual cells and text outside TABLES."
+  (when tables
+    (let ((start (copy-marker (point-min))) ranges)
+      (dolist (table tables)
+        (when (< start (plist-get table :start))
+          (push (cons start (plist-get table :start)) ranges))
+        (dolist (row (plist-get table :rows))
+          (dolist (cell row)
+            (push cell ranges)))
+        (setq start (plist-get table :end)))
+      (push (cons start (copy-marker (point-max) t)) ranges)
+      (vconcat (nreverse ranges)))))
+
+(defun md-render--table-line-prefix (start)
+  "Return (TEXT . FACE) for continuation lines of the table at START.
+Read the drawn quote bars and callout padding after block styling.
+Blank list markers so they appear only on the first line."
+  (let ((pos (md-render--line-start start)) parts)
+    (while (< pos start)
+      (let ((display (get-text-property pos 'display)))
+        (if (and (stringp display) (get-text-property pos 'md-render-callout))
+            ;; Callout padding can replace both the marker and its space.
+            (progn
+              (push display parts)
+              (setq pos (next-single-property-change pos 'display nil start)))
+          ;; Adjacent quote markers can share a single display property.
+          (push (pcase (char-after pos)
+                  (?> (if (stringp display) display
+                        (propertize "┃" 'face 'md-render-blockquote-bar)))
+                  (?\t "\t")
+                  (_ " "))
+                parts)
+          (cl-incf pos))))
+    (when parts
+      (cons (apply #'concat (nreverse parts))
+            (get-text-property (1- start) 'face)))))
+
+(defun md-render--styled-table-source (table)
+  "Return the styled source for TABLE with string-relative cell bounds.
+The widget can remeasure cells after a resize or media update without
+parsing the displayed text or holding markers in the original buffer."
+  (let* ((start (plist-get table :start))
+         (source (buffer-substring start (plist-get table :end)))
+         (rows (cl-loop for row in (plist-get table :rows)
+                        collect (cl-loop for (left . right) in row
+                                         collect (cons (- left start)
+                                                       (- right start))))))
+    (put-text-property 0 1 'md-render-table-rows rows source)
+    (when-let* ((prefix (md-render--table-line-prefix start)))
+      (put-text-property 0 1 'md-render-table-prefix prefix source))
+    source))
+
 ;;;; Rows and cells
 
 (defun md-render--collect-table-rows ()
   "Return the table rows at the start of the buffer as alists.
-Each row has `:start', `:end', `:num' and `:separator'."
+Each row has `:cells', `:num' and `:separator'."
   (let ((inhibit-field-text-motion t)
         (rows nil)
         (num 0))
     (save-excursion
       (goto-char (point-min))
       (while (and (not (eobp)) (looking-at-p md-render--table-row-regexp))
-        (push `((:start . ,(point))
-                (:end . ,(pos-eol))
+        (push `((:cells . ,(md-render--table-row-cells (point) (pos-eol)))
                 (:num . ,num)
                 (:separator . ,(looking-at-p
                                 md-render--table-separator-regexp)))
@@ -226,18 +306,13 @@ before it are headers.  WINDOW is used to measure cells.  The result
 is an alist of `:natural-widths', `:alignments' and `:processed-rows',
 where each processed row is (ROW . CELLS) and separators have no
 cells."
-  (let* ((first (car rows))
-         (columns (length (md-render--table-row-cells
-                           (alist-get :start first) (alist-get :end first))))
+  (let* ((columns (length (alist-get :cells (car rows))))
          (widths (make-list columns 0))
          (alignments nil)
          (data-index 0)
          (processed nil))
     (dolist (row rows)
-      (let ((cells (md-render--fit-list
-                    (md-render--table-row-cells (alist-get :start row)
-                                                (alist-get :end row))
-                    columns "")))
+      (let ((cells (md-render--fit-list (alist-get :cells row) columns "")))
         (if (alist-get :separator row)
             (progn
               (setq alignments (mapcar #'md-render--table-alignment cells))
@@ -269,17 +344,43 @@ cells."
       (:alignments . ,(md-render--fit-list alignments columns 'left))
       (:processed-rows . ,(nreverse processed)))))
 
+(defun md-render--parsed-cell (source range)
+  "Extract the styled cell from SOURCE at RANGE and unescape pipes."
+  (let ((text (string-trim (substring source (car range) (cdr range)))))
+    (remove-list-of-text-properties
+     0 (length text)
+     '(md-render-table-rows md-render-table-prefix line-prefix wrap-prefix) text)
+    ;; Hidden markup has zero width even on a text terminal.  Preserve
+    ;; the properties of visible characters, including link targets.
+    (let ((pos 0) parts)
+      (while (< pos (length text))
+        (let ((next (next-single-property-change
+                     pos 'display text (length text))))
+          (unless (equal "" (get-text-property pos 'display text))
+            (push (substring text pos next) parts))
+          (setq pos next)))
+      (replace-regexp-in-string (rx "\\|") (lambda (match) (substring match 1))
+                                (apply #'concat (nreverse parts)) t t))))
+
 (defun md-render--parse-table (source window)
   "Return the preprocessed table SOURCE, measured in WINDOW."
-  (with-temp-buffer
-    (insert source)
-    (let* ((rows (md-render--collect-table-rows))
-           (separator (seq-find (lambda (row) (alist-get :separator row))
-                                rows)))
-      (md-render--preprocess-table
-       :rows rows
-       :separator-row-num (alist-get :num separator)
-       :window window))))
+  (let* ((ranges (and (> (length source) 0)
+                      (get-text-property 0 'md-render-table-rows source)))
+         (rows
+          (if ranges
+              (cl-loop for row in ranges for num from 0
+                       for cells = (cl-loop for range in row
+                                            collect (md-render--parsed-cell
+                                                     source range))
+                       collect `((:cells . ,cells) (:num . ,num)
+                                 (:separator . ,(= num 1))))
+            (with-temp-buffer
+              (insert source)
+              (md-render--collect-table-rows))))
+         (separator (seq-find (lambda (row) (alist-get :separator row)) rows)))
+    (md-render--preprocess-table :rows rows
+                                 :separator-row-num (alist-get :num separator)
+                                 :window window)))
 
 ;;;; Height scaling
 
@@ -1010,13 +1111,34 @@ SPACE is the pixel width of a space and WINDOW measures the text."
 
 ;;;; Widget
 
+(defun md-render--prefix-table-lines (text prefix)
+  "Indent continuation lines in TEXT with the table's container PREFIX."
+  (if (not prefix)
+      text
+    (pcase-let* ((`(,padding . ,face) prefix)
+                 (grid (string-join (split-string text "\n")
+                                    (concat "\n" padding))))
+      ;; A tinted callout combines an attribute plist and a named face.
+      (dolist (layer (if (and (consp face) (keywordp (car face)))
+                         (list face)
+                       (ensure-list face)))
+        (add-face-text-property 0 (length grid) layer t grid))
+      grid)))
+
 (defun md-render--table-widget-layout (widget width)
-  "Lay out table WIDGET for WIDTH columns and return the text.
+  "Lay out WIDGET for WIDTH columns, retaining list and quote prefixes."
+  (let* ((source (widget-get widget :value))
+         (prefix (and (> (length source) 0)
+                      (get-text-property 0 'md-render-table-prefix source)))
+         (available (max 1 (- width (string-width (or (car prefix) ""))))))
+    (md-render--prefix-table-lines
+     (md-render--table-widget-grid source available) prefix)))
+
+(defun md-render--table-widget-grid (source width)
+  "Lay out table SOURCE for WIDTH columns and return the text.
 Graphical windows get a pixel layout whose measurements are cached per
 buffer; other displays get a framed text grid."
-  (let ((source (widget-get widget :value))
-        (window (or (get-buffer-window (current-buffer))
-                    (selected-window))))
+  (let ((window (or (get-buffer-window (current-buffer)) (selected-window))))
     (if (and (window-live-p window)
              (display-graphic-p)
              (fboundp 'window-text-pixel-size))
@@ -1083,23 +1205,32 @@ Apply it to the stored table source so it survives later layout."
         (md-render--set-table-media-display start end file display)
         (run-hook-with-args 'md-render--table-media-ready-hook start)))))
 
-(cl-defun md-render--style-tables (&key avoid-ranges defer)
-  "Render the tables outside AVOID-RANGES in place.
-With DEFER, keep each table's styled source as its text so that a
-widget can lay it out later."
-  (when md-render-prettify-tables
-    (dolist (table (reverse (md-render--find-tables avoid-ranges)))
-      (let* ((start (plist-get table :start))
-             (end (plist-get table :end))
-             (source (plist-get table :source))
-             (original (md-render-reconstruct start end))
+(defun md-render--style-tables (tables defer)
+  "Render TABLES in place, keeping styled source for widgets with DEFER."
+  (dolist (table (reverse tables))
+    (when-let* ((start (plist-get table :start))
+                (end (plist-get table :end))
+                ((< start end)))
+      (let* ((rows (plist-get table :rows))
+             (source (or (plist-get table :source)
+                         (md-render--styled-table-source table)))
+             (original (or (plist-get table :original)
+                           (md-render-reconstruct start end)))
              (window (or (get-buffer-window (current-buffer))
                          (selected-window)))
              (text (if defer
                        (copy-sequence source)
-                     (md-render--render-table-source :source source
-                                                     :window window)))
-             (carried (md-render--carry-properties start)))
+                     (md-render--prefix-table-lines
+                      (md-render--render-table-source :source source
+                                                      :window window)
+                      (get-text-property 0 'md-render-table-prefix source))))
+             ;; A bare header can start with a link.  Carry properties
+             ;; from the delimiter so its target stays in the cell.
+             (carried (md-render--carry-properties
+                       (if rows (caar (nth 1 rows)) start))))
+        (when (and defer rows)
+          (remove-list-of-text-properties
+           0 1 '(md-render-url keymap mouse-face md-render-media-file) text))
         (add-face-text-property 0 (length text) 'fixed-pitch nil text)
         (goto-char start)
         (delete-region start end)

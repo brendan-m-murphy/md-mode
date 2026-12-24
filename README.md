@@ -244,14 +244,30 @@ the logical body without container prefixes. The same bounds guide
 source folding, highlighting and heading navigation. Unclosed blocks
 stay protected in source form.
 
+Both inline previews now draw GFM tables with or without outer pipes.
+For example, the preview renders this as a two-column table with a
+right-aligned second column.
+
+```markdown
+Name | Count
+:--- | ---:
+Apples | 12
+Pears | 8
+```
+
+The header and delimiter must have the same number of cells. Short
+body rows get empty cells and extra cells are omitted from the preview.
+Switching back restores the original Markdown, including extra cells.
+The opt-in change applies to preview layout. Source editing commands
+still use the existing table grammar.
+
 With `md-mode-inline-parser` also set to `elisp`, the same pass finds
 paragraphs inside nested lists and block quotes. For example, the
 emphasis in `- > *first` can continue onto the next line, `  > second*`.
 The quote markers remain outside the emphasis. Link labels and
 destinations can also continue across quoted lines. The parser collects
-reference definitions before resolving links and checks table column
-counts before separating cells. Table widgets still use the original
-detector, which requires outer pipes.
+reference definitions before resolving links and parses inline styles
+separately within each table cell.
 
 Use `(setq-local md-render-block-parser 'regexp)` to return to the
 default. See the [block report](test/block-conformance.md) for results.
@@ -561,7 +577,7 @@ The renderer is split by concern and built on TextUI:
 | --- | --- |
 | `md-render.el` | Entry points: `md-render-replace-markup`, `md-render-convert` |
 | `md-render-core.el` | Faces, options, protected ranges, render context, reconstruction, streaming watermark |
-| `md-parse-block.el` | Optional block pass for paragraphs, definitions, headings, cells and code fences |
+| `md-parse-block.el` | Optional block pass for paragraphs, definitions, headings, tables and code fences |
 | `md-parse-inline.el` | Pure Elisp parser returning source ranges for links and emphasis |
 | `md-parse-entities.el` | HTML named character references for link destinations |
 | `md-render-inline.el` | Emphasis, headings, inline code, links and source-range styling |

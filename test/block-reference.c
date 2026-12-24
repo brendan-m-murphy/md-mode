@@ -79,6 +79,16 @@ static void emit(cmark_node *node, const char *input, struct header *header) {
             end = cmark_node_get_end_line(parent);
             last = cmark_node_get_end_column(parent);
         }
+        // A paragraph split off before a table has no source position.
+        // Its next sibling inherited the original paragraph start. Recover
+        // that start for source ordering without inventing an end position.
+        if (!line && type == CMARK_NODE_PARAGRAPH) {
+            cmark_node *next = cmark_node_next(node);
+            if (next && !strcmp(cmark_node_get_type_string(next), "table")) {
+                line = cmark_node_get_start_line(next);
+                column = cmark_node_get_start_column(next);
+            }
+        }
         if (!strcmp(kind, "table")) {
             *header = table_header(node, input);
             if (header->line) {
