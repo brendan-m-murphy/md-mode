@@ -180,6 +180,11 @@ After `C-c C-v`, the buffer is read-only and these reading-oriented
 bindings take precedence over the editing bindings.  They disappear when
 the source view is restored.
 
+While the preview is open, md-mode keeps a copy of the original Markdown,
+including unsaved edits. When you return to source or save, md-mode checks
+the reconstructed text against that copy. If they differ, it warns you
+and restores the original. It releases the copy on return to source.
+
 | Key        | Action                                      |
 |------------|---------------------------------------------|
 | SPC        | Scroll down one page                         |

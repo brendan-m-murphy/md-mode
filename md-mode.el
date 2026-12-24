@@ -58,6 +58,9 @@
 (defvar-local md-mode--rendered-p nil
   "Non-nil when the current buffer displays rendered Markdown.")
 
+(defvar-local md-mode--source-snapshot nil
+  "Exact Markdown text before rendering, held until source view returns.")
+
 (defvar-local md-mode--render-after-save-p nil
   "Non-nil when a successful save should restore the rendered view.")
 
@@ -2586,6 +2589,37 @@ With TABLE-START, relayout only that table at its existing width."
   "Relayout rendered table widgets after a text-scale change."
   (md-mode--refresh-table-widget-layout t))
 
+(defun md-mode--render-preview ()
+  "Render the widened buffer and activate the read-only preview."
+  (when font-lock-mode
+    (font-lock-ensure))
+  ;; Track point through markup removal.  Replaced blocks
+  ;; keep point near the original reading position.
+  (save-excursion
+    (with-silent-modifications
+      (md-render-replace-markup
+       :force t :defer-tables t
+       :inline-renderer
+       (cond (md-mode-pandoc-preview #'md-render-pandoc-inline)
+             ((eq md-mode-inline-parser 'elisp)
+              #'md-render-elisp-inline)))
+      (md-mode--attach-table-widgets)))
+  (md-mode--set-rendered-p t)
+  (md-mode--scale-heading-fallback-font))
+
+(defun md-mode--restore-snapshot ()
+  "Restore the full source text and discard the preview snapshot."
+  (unless (stringp md-mode--source-snapshot)
+    (error "Missing Markdown source snapshot"))
+  (let ((inhibit-quit t))
+    (with-silent-modifications
+      (md-mode--clear-table-widgets)
+      (erase-buffer)
+      (insert md-mode--source-snapshot))
+    (setq md-mode--source-snapshot nil)
+    (md-mode--set-rendered-p nil)
+    (font-lock-flush)))
+
 ;;;###autoload
 (defun md-mode-render ()
   "Render Markdown in the current buffer and make it read-only."
@@ -2594,6 +2628,9 @@ With TABLE-START, relayout only that table at its existing width."
   (unless md-mode--rendered-p
     (outline-show-all)
     (let ((modified (buffer-modified-p))
+          (original-point (point))
+          (read-only buffer-read-only)
+          (complete nil)
           (buffer-undo-list t)
           (inhibit-read-only t)
           ;; Rendering is a view change, not an edit: a nil
@@ -2605,31 +2642,28 @@ With TABLE-START, relayout only that table at its existing width."
           (buffer-file-truename nil))
       (save-restriction
         (widen)
-        (when font-lock-mode
-          (font-lock-ensure))
-        ;; Track point through markup removal instead of leaving it at
-        ;; the renderer's last insertion.  Replaced blocks keep point
-        ;; at their start, near the original reading position.
-        (save-excursion
-          (with-silent-modifications
-            (md-render-replace-markup
-             :force t :defer-tables t
-             :inline-renderer
-             (cond (md-mode-pandoc-preview #'md-render-pandoc-inline)
-                   ((eq md-mode-inline-parser 'elisp) #'md-render-elisp-inline)))
-            (md-mode--attach-table-widgets))))
-      (md-mode--set-rendered-p t)
-      (md-mode--scale-heading-fallback-font)
-      (set-buffer-modified-p modified)
+        (setq md-mode--source-snapshot
+              (buffer-substring-no-properties (point-min) (point-max)))
+        (unwind-protect
+            (progn
+              (md-mode--render-preview)
+              (setq complete t))
+          (unless complete
+            (md-mode--restore-snapshot)
+            (setq buffer-read-only read-only)
+            (goto-char original-point))
+          (set-buffer-modified-p modified)))
       (md-mode--refresh-toc))))
 
 ;;;###autoload
 (defun md-mode-show-source ()
-  "Restore editable Markdown source in the current buffer."
+  "Restore editable Markdown source in the current buffer.
+Warn if the preview cannot reproduce the saved source snapshot."
   (interactive)
   (when md-mode--rendered-p
     (let ((modified (buffer-modified-p))
-          (source-point nil)
+          (source-point (point))
+          (verified nil)
           (buffer-undo-list t)
           (inhibit-read-only t)
           ;; Restoring source is a view change, not an edit — see
@@ -2640,16 +2674,25 @@ With TABLE-START, relayout only that table at its existing width."
           (buffer-file-truename nil))
       (save-restriction
         (widen)
-        (setq source-point (md-mode--source-position-at-point))
-        (with-silent-modifications
-          (md-mode--clear-table-widgets)
-          (let ((source (md-render-reconstruct (point-min) (point-max))))
-            (erase-buffer)
-            (insert source))))
-      (md-mode--set-rendered-p nil)
-      (font-lock-flush)
+        ;; A preview opened before the package was reloaded has no snapshot.
+        (unless md-mode--source-snapshot
+          (setq md-mode--source-snapshot
+                (md-render-reconstruct (point-min) (point-max)))
+          (display-warning 'md-mode
+                           "No preview snapshot.  Check the restored source."))
+        ;; Use the rendered properties for navigation and verification.
+        ;; Even a broken property must not decide what gets saved.
+        (condition-case nil
+            (let ((source (md-render-reconstruct (point-min) (point-max))))
+              (setq source-point (md-mode--source-position-at-point)
+                    verified (equal md-mode--source-snapshot source)))
+          (error nil))
+        (md-mode--restore-snapshot))
       (goto-char (min source-point (point-max)))
       (set-buffer-modified-p modified)
+      (unless verified
+        (display-warning
+         'md-mode "Preview reconstruction failed.  Restored original Markdown."))
       (md-mode--refresh-toc))))
 
 (defun md-mode--before-save ()
