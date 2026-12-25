@@ -147,6 +147,49 @@ one layer per round."
     (put-text-property start end 'md-render-line-context
                        (list :kind 'heading :level level :face face))))
 
+(defun md-render--track-heading (node)
+  "Track the title slices and markup bounds of heading NODE through edits."
+  (let ((start (cond
+                ((plist-get node :underline) (plist-get node :start))
+                ((plist-get node :parents) (plist-get node :block-start))
+                (t (save-excursion
+                     (goto-char (plist-get node :block-start))
+                     (pos-bol))))))
+    (list :start (copy-marker start)
+          :end (copy-marker (plist-get node :block-end) t)
+          :level (plist-get node :level)
+          :title (string-trim (replace-regexp-in-string
+                               "\n" " " (md-parse-block-body node)))
+          :lines (cl-loop for (left right) in (plist-get node :lines)
+                          collect (cons (copy-marker left)
+                                        (copy-marker right t))))))
+
+(defun md-render--style-parsed-headings (headings)
+  "Style tracked HEADINGS after inline rewrites, preserving parent prefixes."
+  (dolist (heading headings)
+    (let* ((start (marker-position (plist-get heading :start)))
+           (end (marker-position (plist-get heading :end)))
+           (lines (plist-get heading :lines))
+           (first (caar lines))
+           (last (cdr (car (last lines))))
+           (level (plist-get heading :level)))
+      (when (and (< start end) (<= start first last end))
+        (let ((source (md-render-reconstruct start end)))
+          ;; Leave the final newline in place so the next block keeps
+          ;; its markers.  A Setext underline includes its own prefixes.
+          (delete-region last end)
+          (delete-region start first)
+          (when (= first last)
+            ;; Keep an anchor for an empty ATX heading and its source.
+            (goto-char start)
+            (insert " "))
+          (put-text-property start last 'md-render-source source)
+          (put-text-property start (1+ start) 'md-render-heading
+                             (list :level level
+                                   :title (plist-get heading :title)))
+          (dolist (line lines)
+            (md-render--mark-heading (car line) (cdr line) level)))))))
+
 (defun md-render--style-setext-headings (avoid-ranges)
   "Render underlined headings outside AVOID-RANGES."
   (md-render--rewrite-matches

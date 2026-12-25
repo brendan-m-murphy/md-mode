@@ -668,13 +668,17 @@ Inside code and raw HTML, only consume the existing container prefix."
       line-end)
   "Match a fence opener and capture its backticks or tildes.")
 
-(defconst md-parse-inline--heading-or-break
+(defconst md-parse-inline--atx-or-break
   (rx (or (seq (** 1 6 "#") (or blank line-end))
-          (seq (or (seq (+ "=") (* blank)) (seq (+ "-") (* blank))
-                   (>= 3 (seq "-" (* blank)))
+          (seq (or (>= 3 (seq "-" (* blank)))
                    (>= 3 (seq "*" (* blank)))
                    (>= 3 (seq "_" (* blank))))
                line-end)))
+  "Match an ATX heading or thematic break without a preceding paragraph.")
+
+(defconst md-parse-inline--heading-or-break
+  (rx (or (regexp md-parse-inline--atx-or-break)
+          (seq (or (+ "=") (+ "-")) (* blank) line-end)))
   "Match a heading, heading underline or thematic break.")
 
 (defun md-parse-inline--interrupts-item-p ()
@@ -824,7 +828,8 @@ only delimiters has equal LEFT and RIGHT."
             (let* ((document (md-parse-block-document))
                    (references (plist-get document :references)))
               (cl-loop for node in (plist-get document :nodes)
-                       unless (eq (plist-get node :type) 'fence)
+                       unless (memq (plist-get node :type)
+                                    '(fence thematic-break))
                        append (md-parse-inline--node-spans node references)))
           (unless (memq block-parser '(nil regexp))
             (error "Unknown block parser: %S" block-parser))

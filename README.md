@@ -244,6 +244,26 @@ the logical body without container prefixes. The same bounds guide
 source folding, highlighting and heading navigation. Unclosed blocks
 stay protected in source form.
 
+Both native previews use the parsed headings and horizontal rules.
+This includes `#` headings inside lists and quotes, multiline underlined
+headings, and rules with spaces between the markers. For example, the
+first `---` below gives the two preceding lines a level-two heading.
+The second draws a rule because a blank line separates it from the text.
+
+```markdown
+> A heading
+> on two lines
+> ---
+
+Text
+
+---
+```
+
+In preview, `n`, `p`, `TAB` and the table of contents use the same
+heading list. The source outline and structural editing commands still
+use ATX (`#`) headings.
+
 Both inline previews now draw GFM tables with or without outer pipes.
 For example, the preview renders this as a two-column table with a
 right-aligned second column.

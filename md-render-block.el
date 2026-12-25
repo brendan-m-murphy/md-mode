@@ -35,11 +35,18 @@
 
 ;;;; Dividers
 
+(defun md-render--draw-divider (start end)
+  "Display the thematic break from START to END as a rule."
+  (let ((rule (concat (propertize (make-string 12 ?\s) 'face '(:underline t))
+                      "\n")))
+    (add-text-properties
+     start end
+     `(display ,rule md-render-frozen t
+               rear-nonsticky (display md-render-frozen)))))
+
 (defun md-render--style-dividers (avoid-ranges)
   "Draw thematic breaks outside AVOID-RANGES as a rule."
-  (let ((case-fold-search nil)
-        (rule (concat (propertize (make-string 12 ?\s) 'face '(:underline t))
-                      "\n")))
+  (let ((case-fold-search nil))
     (goto-char (point-min))
     (while (re-search-forward
             "^[ \t]*\\(?:\\*\\{3,\\}\\|-\\{3,\\}\\|_\\{3,\\}\\)[ \t]*$" nil t)
@@ -47,11 +54,7 @@
             (end (match-end 0)))
         (unless (or (= start end)
                     (md-render-in-avoid-range-p start end avoid-ranges))
-          (add-text-properties
-           start end
-           `(display ,rule
-                     md-render-frozen t
-                     rear-nonsticky (display md-render-frozen))))
+          (md-render--draw-divider start end))
         (unless (eobp)
           (forward-char 1))))))
 
