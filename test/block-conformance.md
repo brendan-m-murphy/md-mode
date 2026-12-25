@@ -30,17 +30,18 @@ side found at least one of these blocks, including false positives.
 
 | Corpus | Documents | Default positions | Default depth | Elisp positions | Elisp depth |
 |---|---:|---:|---:|---:|---:|
-| Upstream | 360 | 35/60 | 32/35 | 56/56 | 56/56 |
-| Generated | 4,096 | 115/806 | 60/115 | 726/726 | 726/726 |
+| Upstream | 360 | 36/58 | 33/36 | 56/56 | 56/56 |
+| Generated | 4,096 | 115/736 | 60/115 | 726/726 | 726/726 |
 | Issue examples and control | 5 | 1/5 | 1/1 | 5/5 | 5/5 |
 | Pandoc manual and 19 guides | 20 | 10/13 | 10/10 | 13/13 | 13/13 |
 
-Removing false positives changes the denominators. In the 512
-generated table documents, the previous renderer (`ec489e5`) missed
-at least one position in all 299 cases where either side found a table.
-The opt-in renderer now matches all 229 documents with tables on position
-and depth and finds none in the other 283. Fence results remain exact in
-all 497 generated documents containing fences.
+Removing false positives changes the denominators. Requiring a matching
+header and delimiter removed 70 false positives from the default renderer
+in the 512 generated table documents. It still misses at least one
+position in each of the 229 documents containing tables. The opt-in
+renderer matches all 229 on position and depth and finds none in the
+other 283. Its fence results remain exact in all 497 generated documents
+containing fences.
 
 ### Opt-in paragraph results
 
@@ -105,13 +106,14 @@ container prefixes and resizing with simulated pixel measurements.
 The [Pandoc sources](https://github.com/jgm/pandoc/tree/31e4fabbb29d302eb972d25ce4aa10dd26bfbadc)
 provide input. cmark-gfm supplies the expected interpretation throughout.
 The default detector differs in three files. The opt-in parser clears
-all 17 fence differences and all 100 extra table spans in the manual.
+all 17 fence differences and the one remaining extra table, an indented
+code example in the manual (lines 4731–4735).
 Every fence and table now matches on position and depth across these
 20 files. The table below lists the default detector’s differences.
 
 | Replay ID | File | Differences |
 |---|---|---|
-| `pandoc:1` | `MANUAL.txt` | 7 extra fences and 100 extra tables |
+| `pandoc:1` | `MANUAL.txt` | 7 extra fences and 1 extra table |
 | `pandoc:8` | `doc/filters.md` | 8 missed tilde fences |
 | `pandoc:12` | `doc/lua-filters.md` | 2 extra fences |
 

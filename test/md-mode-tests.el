@@ -3148,6 +3148,289 @@ buffer?\" conflict (a hard error in batch)."
     (should (equal (get-text-property (1- (point)) 'md-render-url)
                    "https://example.com"))))
 
+(ert-deftest md-mode-long-table-tab-preserves-dashes ()
+  "Keep dash cells as data when entering the table on any body row."
+  (dolist (dash '("| -    | -    |" "| ---  | ---  |" "| :--: | --:  |"))
+    (let ((source (concat "| Name | Note |\n|------|------|\n"
+                          "| a    | b    |\n" dash "\n| c    | d    |\n")))
+      (dolist (row '(2 3 4))
+        (with-temp-buffer
+          (insert source)
+          (md-mode)
+          (goto-char (point-min))
+          (forward-line row)
+          (forward-char 2)
+          (setq md-mode--table-bounds-cache nil)
+          (set-buffer-modified-p nil)
+          (md-mode-tab)
+          (should (equal (buffer-string) source))
+          (should-not (buffer-modified-p))
+          (should (= (line-number-at-pos) (1+ row)))
+          (should (= (md-mode--table-cell-index) 1)))))))
+
+(ert-deftest md-mode-long-table-first-valid-delimiter ()
+  "Skip mismatched delimiters and keep the true header after an edit."
+  (with-temp-buffer
+    (insert "a|b|c\n-|- \nName|Note\n-|-\nupper|row\n-|-\nlast|row")
+    (md-mode)
+    (goto-char (point-min))
+    (should-not (md-mode--table-bounds))
+    (forward-line 2)
+    (let ((header (point)))
+      (forward-line 2)
+      (insert "x")
+      (should (equal (md-mode--table-bounds) (list header (point-max) 2)))
+      (font-lock-ensure (pos-bol) (pos-eol))
+      (should-not (md-mode-tests--has-face-p "upper" 'md-render-table-header))
+      (font-lock-ensure)
+      (should (md-mode-tests--has-face-p "Name" 'md-render-table-header)))))
+
+(ert-deftest md-mode-long-table-list-boundary ()
+  "Keep a list item starting with a pipe out of table commands."
+  (dolist (source '("a | b\n- | -\n" "a | b\n  -\t| -\n"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (goto-char (point-min))
+      (should-not (md-mode--table-bounds))
+      (forward-line)
+      (should-not (md-mode--table-bounds))
+      (md-mode-align-tables)
+      (should (equal source (buffer-string)))))
+  (with-temp-buffer
+    (insert "a|b\n-|-\nc|d\n- | -\n")
+    (goto-char (point-min))
+    (should (= (cadr (md-mode--table-bounds)) (pos-bol 4)))))
+
+(ert-deftest md-mode-long-table-quote-boundary ()
+  "Keep block quotes out of both the header and body during alignment."
+  (dolist (quote '("> x | y" "  >x | y" ">> x | y"))
+    (let ((source (concat "| a | b |\n|---|---|\n| 1 | 2 |\n" quote "\n")))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (goto-char (point-min))
+        (forward-line 2)
+        (md-mode-tab)
+        (should (equal (buffer-string) source))
+        (forward-line)
+        (should-not (md-mode--table-bounds)))
+      (with-temp-buffer
+        (insert quote "\n|---|---|\n| a | b |\n")
+        (md-mode)
+        (goto-char (point-min))
+        (should-not (md-mode--table-bounds))
+        (forward-line)
+        (should-not (md-mode--table-bounds))))))
+
+(ert-deftest md-mode-long-table-reject-malformed-preview ()
+  "Leave rows without a matching header and delimiter as plain text."
+  (dolist (source '("| a | b |\n|---|\n| x | y |\n"
+                    "|---|---|\n| x | y |\n"
+                    "| a | b |\n| x | y |\n"
+                    "| a | b |\n|---| : |\n"))
+    (dolist (parser '(regexp elisp))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser parser)
+        (should-not (md-render-tables-present-p))
+        (md-mode-render)
+        (should-not md-mode--table-widgets)
+        (should (equal source (buffer-string)))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-long-table-preview-after-pipe-prose ()
+  "Check only the adjacent header and delimiter, respecting escaped pipes."
+  (with-temp-buffer
+    (let ((source "| prose |\n| a\\|b | c |\n|:-|-:|"))
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'regexp)
+      (md-mode-render)
+      (should (string-prefix-p "| prose |\n" (buffer-string)))
+      (should (= 1 (length md-mode--table-widgets)))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-mode-long-table-plain-header ()
+  "Keep the text of a one-column header without an outer pipe."
+  (dolist (row '(0 1 2))
+    (with-temp-buffer
+      (insert "text\n| - |\n| a |\n")
+      (md-mode)
+      (goto-char (point-min))
+      (forward-line row)
+      (should (equal (md-mode--table-bounds) (list 1 (point-max) 1)))
+      (md-mode-tab)
+      (should (equal (buffer-string) "| text |\n|------|\n| a    |\n"))
+      (should (looking-at-p (if (= row 2) "text" "a")))))
+  (with-temp-buffer
+    (insert "text\n| - |\n")
+    (md-mode)
+    (font-lock-ensure)
+    (should (md-mode-tests--has-face-p "text" 'md-render-table-header)))
+  (dolist (line '("" " " "|" "# heading" "    code" "- list" "> quote"
+                  "---" "* * *" "~~~" "```"))
+    (with-temp-buffer
+      (insert line "\n| - |\n")
+      (goto-char (point-min))
+      (should-not (md-mode--table-bounds)))))
+
+(ert-deftest md-mode-long-table-preview-dashes ()
+  "Show dash cells outside the delimiter in both table previews."
+  (dolist (parser '(regexp elisp))
+    (with-temp-buffer
+      (let ((source "| - | - |\n|---|---|\n| - | - |\n| --- | --- |\n"))
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser parser)
+        (md-mode-render)
+        (should (= (how-many "│ +- +│" (point-min) (point-max)) 2))
+        (should (string-search "│ --- " (buffer-string)))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-long-table-short-delimiters ()
+  "Recognize short aligned separators in commands and Font Lock."
+  (dolist (separator '("|-|-|" "|--|--|" "|:-:|--:|"))
+    (with-temp-buffer
+      (insert "| Name | Count |\n" separator "\n| apple | 10 |\n")
+      (md-mode)
+      (font-lock-ensure)
+      (should (md-mode-tests--has-face-p "Name" 'md-render-table-header))
+      (forward-line 2)
+      (should (equal (md-mode--table-bounds) (list 1 (point-max) 2)))
+      (md-mode-align-tables)
+      (goto-char (point-min))
+      (should (md-mode--table-bounds))))
+  (dolist (parser '(regexp elisp))
+    (with-temp-buffer
+      (insert "```\n| Name | Count |\n|-|-|\n| apple | 10 |\n```\n")
+      (md-mode)
+      (setq-local md-render-block-parser parser)
+      (goto-char (point-min))
+      (forward-line)
+      (should-not (md-mode--table-bounds))
+      (should-not (md-mode--match-table-header (point-max))))))
+
+(ert-deftest md-mode-long-table-row-boundaries ()
+  "Keep escaped pipes and empty lines consistent with cell splitting."
+  (dolist (line '("" " | " "||" "plain" "a|" "|b" "a | b" "a\\|b"
+                  "a\\\\|b" "a\\\\\\|b" "a\\|b | c" "\t|\t"
+                  " |\r" "\u00a0|\u00a0"))
+    (with-temp-buffer
+      (insert "A|B\n---|---\n" line "\nafter\n")
+      (goto-char (point-min))
+      (let ((end (cadr (md-mode--table-bounds))))
+        (forward-line 2)
+        (should (= end (if (md-mode--table-row-cells)
+                           (pos-bol 2)
+                         (point))))))))
+
+(ert-deftest md-mode-long-table-work-per-scan ()
+  "Split only the header and delimiter and check fences once per table."
+  (with-temp-buffer
+    (insert "| A | B |\n|---|---|\n")
+    (dotimes (_ 150) (insert "| a | b |\n"))
+    (md-mode)
+    (let ((split (symbol-function 'md-mode--table-row-cells))
+          (inside (symbol-function 'md-mode--inside-fenced-block-p))
+          (splits 0) (checks 0))
+      (cl-letf (((symbol-function 'md-mode--table-row-cells)
+                 (lambda () (cl-incf splits) (funcall split)))
+                ((symbol-function 'md-mode--inside-fenced-block-p)
+                 (lambda (pos) (cl-incf checks) (funcall inside pos))))
+        (forward-line -1)
+        (insert "x")
+        (should (md-mode--table-bounds))
+        (goto-char (point-min))
+        (should (md-mode--match-table-header (point-max)))
+        (should-not (md-mode--match-table-header (point-max)))
+        (should (<= splits 4))
+        (should (= checks 1))))))
+
+(ert-deftest md-mode-long-table-misses ()
+  "Stop repeated backward scans and invalidate misses on edits and widening."
+  (with-temp-buffer
+    (insert "A|B\nabc|def\n")
+    (dotimes (_ 100) (insert "a|b\n"))
+    (let ((probe (symbol-function 'md-mode--table-delimiter-width))
+          (calls 0))
+      (cl-letf (((symbol-function 'md-mode--table-delimiter-width)
+                 (lambda () (cl-incf calls) (funcall probe))))
+        (goto-char (point-min))
+        (while (not (eobp))
+          (should-not (md-mode--table-bounds))
+          (forward-line))
+        (should (< calls 500))))
+    (goto-char (point-min))
+    (forward-line)
+    (delete-region (point) (pos-eol))
+    (insert "---|---")
+    (goto-char (point-max))
+    (forward-line -1)
+    (should (md-mode--table-bounds))
+    (save-restriction
+      (narrow-to-region (point) (point-max))
+      (should-not (md-mode--table-bounds)))
+    (should (md-mode--table-bounds))))
+
+(ert-deftest md-mode-long-table-parser-change ()
+  "Recheck fenced tables after changing the block parser."
+  (with-temp-buffer
+    (insert "~~~\nA|B\n---|---\na|b\n~~~\n")
+    (goto-char (point-min))
+    (forward-line)
+    (let* ((md-render-block-parser 'regexp)
+           (original (md-mode--table-bounds)))
+      (let ((md-render-block-parser 'elisp))
+        (should-not (md-mode--table-bounds)))
+      (should (equal original (md-mode--table-bounds))))))
+
+(ert-deftest md-mode-long-table-partial-redraw ()
+  "Refresh only the affected lines and clear obsolete overflow overlays."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (insert "A|B\n---|---\n")
+      (dotimes (_ 20) (insert "one|two\n"))
+      (let ((md-mode-clip-wide-tables t) (calls 0))
+        (cl-letf (((symbol-function 'md-mode--visual-line-end-position)
+                   (lambda () (cl-incf calls) (+ 2 (point)))))
+          (md-mode)
+          (goto-char (point-min))
+          (forward-line 10)
+          (setq calls 0)
+          (md-mode--truncate-tables-in-region (1+ (point)) (+ 3 (point)))
+          (should (= calls 1))
+          (should (overlays-in (point) (pos-eol)))
+          (delete-region (+ 3 (point)) (+ 4 (point)))
+          (md-mode--truncate-tables-in-region (point) (pos-bol 2))
+          (should-not (overlays-in (point) (pos-eol)))
+          (forward-line -1)
+          (should (overlays-in (point) (pos-eol))))))))
+
+(ert-deftest md-mode-long-table-row-faces ()
+  "Keep header and stripe faces on cell padding in both layouts."
+  (let* ((source (concat "| Head | B |\n|---|---|\n"
+                         "| One | a |\n| Two | b |\n| Three | c |"))
+         (widget (widget-convert 'md-render-table-widget :value source)))
+    (dolist (md-render-table-zebra-stripe '(nil t))
+      (dolist (grid (list (md-render--table-widget-layout widget 70)
+                          (md-mode-tests--with-table-pixel-mocks
+                           (md-render--table-widget-layout widget 70))))
+        (dolist (word '("Head" "One" "Two" "Three"))
+          (let* ((start (string-search word grid))
+                 (face (get-text-property (1- start) 'face grid))
+                 (faces (ensure-list face)))
+            (should (eq (and (memq 'md-render-table-header faces) t)
+                        (equal word "Head")))
+            (should (eq (and (memq 'md-render-table-zebra faces) t)
+                        (and md-render-table-zebra-stripe
+                             (equal word "Two"))))))))))
+
 (ert-deftest md-mode-table-bounds-scan-is-linear ()
   (with-temp-buffer
     (insert "| A | B |\n| --- | --- |\n")

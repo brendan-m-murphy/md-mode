@@ -47,8 +47,14 @@
 (defconst md-render--table-row-regexp "[ \t]*|[^\n]+|[ \t]*$"
   "Regexp for a table row, matched at the start of a line.")
 
-(defconst md-render--table-separator-regexp "[ \t]*|[-:| \t]+|[ \t]*$"
-  "Regexp for a table separator row, matched at the start of a line.")
+(defun md-render--table-separator-cells-p (cells)
+  "Return non-nil when CELLS form a Markdown table separator."
+  (and cells
+       (cl-every (lambda (cell)
+                   (string-match-p
+                    (rx string-start (opt ":") (+ "-") (opt ":") string-end)
+                    cell))
+                 cells)))
 
 (defun md-render--table-row-at-p (pos)
   "Return non-nil when the line starting at POS is a table row."
@@ -77,20 +83,21 @@ Rows inside AVOID-RANGES or starting with frozen text do not count."
   end)
 
 (defun md-render--raw-table-end (start avoid-ranges)
-  "Return (END . ROWS) for the raw rows that begin at START.
-Rows inside AVOID-RANGES or starting with frozen text end the table."
-  (let ((end nil)
-        (rows 0)
-        (line start))
-    (while (and (< line (point-max))
-                (md-render--table-row-at-p line)
-                (not (get-text-property line 'md-render-frozen))
-                (not (md-render-in-avoid-range-p
-                      line (md-render--line-end line) avoid-ranges)))
-      (setq end (md-render--line-end line)
-            rows (1+ rows)
-            line (1+ end)))
-    (cons end rows)))
+  "Return the end of a table with a candidate header at START, or nil.
+Require a matching delimiter immediately below, outside AVOID-RANGES.
+Only then scan the body, so rejected headers cost at most two rows."
+  (when-let* ((header-end (md-render--line-end start))
+              (delimiter (1+ header-end))
+              ((< delimiter (point-max)))
+              ((md-render--table-row-at-p delimiter))
+              ((not (get-text-property delimiter 'md-render-frozen)))
+              (end (md-render--line-end delimiter))
+              ((not (md-render-in-avoid-range-p delimiter end avoid-ranges)))
+              (cells (md-render--table-row-cells delimiter end))
+              ((md-render--table-separator-cells-p cells))
+              ((= (length cells)
+                  (length (md-render--table-row-cells start header-end)))))
+    (md-render--table-extension-end end avoid-ranges)))
 
 (autoload 'md-parse-block-tables "md-parse-block")
 
@@ -134,15 +141,13 @@ appended to its stored source.  AVOID-RANGES are skipped."
          ((and (= pos (md-render--line-start pos))
                (not (get-text-property pos 'md-render-frozen))
                (md-render--table-row-at-p pos))
-          (pcase-let ((`(,end . ,rows) (md-render--raw-table-end
-                                        pos avoid-ranges)))
-            (if (and end (>= rows 2))
-                (progn
-                  (push (list :start pos :end end
-                              :source (buffer-substring pos end))
-                        tables)
-                  (setq pos (min (point-max) (1+ end))))
-              (setq pos (min (point-max) (1+ (md-render--line-end pos)))))))
+          (if-let* ((end (md-render--raw-table-end pos avoid-ranges)))
+              (progn
+                (push (list :start pos :end end
+                            :source (buffer-substring pos end))
+                      tables)
+                (setq pos (min (point-max) (1+ end))))
+            (setq pos (min (point-max) (1+ (md-render--line-end pos))))))
          (t (setq pos (min (point-max) (1+ (md-render--line-end pos))))))))
     (nreverse tables)))
 
@@ -223,15 +228,19 @@ parsing the displayed text or holding markers in the original buffer."
 Each row has `:cells', `:num' and `:separator'."
   (let ((inhibit-field-text-motion t)
         (rows nil)
-        (num 0))
+        (num 0)
+        found-separator)
     (save-excursion
       (goto-char (point-min))
       (while (and (not (eobp)) (looking-at-p md-render--table-row-regexp))
-        (push `((:cells . ,(md-render--table-row-cells (point) (pos-eol)))
-                (:num . ,num)
-                (:separator . ,(looking-at-p
-                                md-render--table-separator-regexp)))
-              rows)
+        (let* ((cells (md-render--table-row-cells (point) (pos-eol)))
+               (separator
+                (and rows (not found-separator)
+                     (= (length cells) (length (alist-get :cells (car rows))))
+                     (md-render--table-separator-cells-p cells))))
+          (when separator (setq found-separator t))
+          (push `((:cells . ,cells) (:num . ,num) (:separator . ,separator))
+                rows))
         (setq num (1+ num))
         (forward-line 1)))
     (nreverse rows)))
@@ -304,8 +313,8 @@ last pipe is dropped."
 SEPARATOR-ROW-NUM is the number of the first separator row; rows
 before it are headers.  WINDOW is used to measure cells.  The result
 is an alist of `:natural-widths', `:alignments' and `:processed-rows',
-where each processed row is (ROW . CELLS) and separators have no
-cells."
+where each processed row is (ROW . CELLS).  Separators have no cells.
+Other rows carry the `:face' used for both cells and padding."
   (let* ((columns (length (alist-get :cells (car rows))))
          (widths (make-list columns 0))
          (alignments nil)
@@ -339,6 +348,7 @@ cells."
                             (max width (md-render--table-cell-columns
                                         cell window)))
                           widths cells))
+            (push (cons :face face) row)
             (push (cons row cells) processed)))))
     `((:natural-widths . ,widths)
       (:alignments . ,(md-render--fit-list alignments columns 'left))
@@ -723,7 +733,7 @@ below the table."
                                             (plist-get glyphs :middle))
                (md-render--text-grid-row
                 (cdr row) widths alignments
-                (md-render--table-row-kind-face (car row) rows)
+                (alist-get :face (car row))
                 window)))
            rows)))
     (string-join
@@ -735,26 +745,6 @@ below the table."
                (list (md-render--text-grid-rule widths
                                                 (plist-get glyphs :bottom)))))
      "\n")))
-
-(defun md-render--table-row-kind-face (row rows)
-  "Return the face of ROW among the processed ROWS."
-  (let* ((separator (seq-find (lambda (processed) (null (cdr processed)))
-                              rows))
-         (separator-num (and separator (alist-get :num (car separator)))))
-    (if (and separator-num (< (alist-get :num row) separator-num))
-        'md-render-table-header
-      (when md-render-table-zebra-stripe
-        (let ((index (cl-count-if
-                      (lambda (processed)
-                        (and (cdr processed)
-                             (< (alist-get :num (car processed))
-                                (alist-get :num row))
-                             (not (and separator-num
-                                       (< (alist-get :num (car processed))
-                                          separator-num)))))
-                      rows)))
-          (when (cl-oddp index)
-            'md-render-table-zebra))))))
 
 ;;;; Pixel measurement
 
@@ -1061,7 +1051,7 @@ even those cannot fit, preserve them rather than truncate the content."
           (push (funcall rule (plist-get glyphs :middle)) lines)
         (dolist (line (md-render--table-widget-row
                        (cdr row) widths alignments
-                       (md-render--table-row-kind-face (car row) rows)
+                       (alist-get :face (car row))
                        space window))
           (push (concat vertical (string-join line vertical) vertical)
                 lines))))

@@ -78,8 +78,9 @@
   "Idle timer pending a table widget relayout, or nil.")
 
 (defvar-local md-mode--table-bounds-cache nil
-  "Cached table bounds as (CHAR-TICK MIN MAX . BOUNDS).
-CHAR-TICK and the accessible MIN and MAX positions determine validity.")
+  "Last table lookup as (CHAR-TICK MIN MAX PARSER RESULT).
+RESULT is either table bounds or the start of a line outside a table.
+The character tick, restriction and block parser determine validity.")
 
 (defcustom md-mode-auto-align-tables nil
   "When non-nil, align Markdown tables when entering `md-mode'."
@@ -1574,71 +1575,88 @@ When the region is active, use its lines as the callout body."
    (buffer-substring-no-properties
     (line-beginning-position) (line-end-position))))
 
-(defun md-mode--separator-cells-p (cells)
-  "Return non-nil when CELLS form a Markdown table separator."
-  (and cells
-       (let ((valid t))
-         (dolist (cell cells valid)
-           (unless (string-match-p "\\`:?-\\{3,\\}:?\\'" cell)
-             (setq valid nil))))))
+(defconst md-mode--table-delimiter-regexp
+  (rx line-start (* (any "-: \t")) "|" (* (any "-:| \t\r")) line-end)
+  "Match a possible table delimiter with at least one pipe.")
 
-(defun md-mode--table-separator-line-p ()
-  "Return non-nil when point is on a Markdown table separator."
-  (md-mode--separator-cells-p (md-mode--table-row-cells)))
+(defun md-mode--table-container-marker-p ()
+  "Return non-nil for a list or quote marker at the start of this line."
+  (or (looking-at-p md-mode--list-item-regexp)
+      (looking-at-p (rx (* (any " \t")) ">"))))
+
+(defun md-mode--table-delimiter-width ()
+  "Return the column count if this delimiter matches the preceding header."
+  (save-excursion
+    (when-let* (((looking-at-p md-mode--table-delimiter-regexp))
+                ((not (md-mode--table-container-marker-p)))
+                (cells (md-mode--table-row-cells))
+                ((md-render--table-separator-cells-p cells))
+                ((zerop (forward-line -1)))
+                ((not (md-mode--table-container-marker-p))))
+      (if-let* ((header (md-mode--table-row-cells)))
+          (and (= (length cells) (length header)) (length cells))
+        ;; Plain text can head a single column.  Exclude block markers,
+        ;; indented code and empty lines before aligning the source.
+        (and (null (cdr cells))
+             (looking-at-p (rx (** 0 3 " ") (not (any " \t\r\n|#>`~<"))))
+             (not (looking-at-p (rx (* (any "-=*_ \t")) line-end)))
+             1)))))
+
+(defun md-mode--table-row-p ()
+  "Return non-nil for a possible pipe row outside a list or quote."
+  (save-excursion
+    (beginning-of-line)
+    ;; A leading pipe already rules out a list or quote marker.
+    (and (or (eq (char-after) ?|)
+             (and (looking-at-p
+                   (rx (* (or (not (any "|\\\n")) (seq "\\" nonl))) "|"))
+                  (not (md-mode--table-container-marker-p))))
+         ;; Like `md-mode--split-table-row', discard a lone trimmed pipe.
+         (not (looking-at-p (rx (* (any " \t\r")) "|" (* (any " \t\r"))
+                                line-end))))))
 
 (defun md-mode--table-bounds ()
   "Return (BEGIN END COLUMNS) for the Markdown table at point."
   (pcase-let* ((tick (buffer-chars-modified-tick))
-               (`(,cached-tick ,beg ,end . ,bounds) md-mode--table-bounds-cache))
-    (if (and bounds
-             (eql tick cached-tick)
-             (eql beg (point-min))
-             (eql end (point-max))
-             (<= (car bounds) (point))
-             (< (point) (cadr bounds)))
-        (copy-sequence bounds)
-      (let ((bounds (md-mode--scan-table-bounds)))
+               (`(,saved ,beg ,end ,parser ,result) md-mode--table-bounds-cache)
+               (cached (and (eql saved tick)
+                            (eql beg (point-min))
+                            (eql end (point-max))
+                            (eq parser md-render-block-parser)
+                            result))
+               (miss (and (integerp cached) cached)))
+    (cond
+     ((and (consp cached) (<= (car cached) (point)) (< (point) (cadr cached)))
+      (copy-sequence cached))
+     ((eql miss (pos-bol)) nil)
+     (t
+      (let ((bounds (md-mode--scan-table-bounds miss)))
         (setq md-mode--table-bounds-cache
-              (cl-list* tick (point-min) (point-max) (copy-sequence bounds)))
-        bounds))))
+              (list tick (point-min) (point-max) md-render-block-parser
+                    (if bounds (copy-sequence bounds) (pos-bol))))
+        bounds)))))
 
-(defun md-mode--scan-table-bounds ()
-  "Scan for (BEGIN END COLUMNS) of the Markdown table at point."
+(defun md-mode--scan-table-bounds (&optional miss)
+  "Scan for (BEGIN END COLUMNS) of the Markdown table at point.
+Stop searching backward at MISS, a line already known to be outside
+a table.  This avoids rescanning runs of pipe-containing prose."
   (save-excursion
     (beginning-of-line)
-    (let ((origin (point))
-          separator)
-      (cond
-       ((md-mode--table-separator-line-p)
-        (setq separator (point)))
-       ((save-excursion
-          (forward-line 1)
-          (when (md-mode--table-separator-line-p)
-            (setq separator (line-beginning-position)))))
-       (t
-        (let ((searching t))
-          (while (and searching (md-mode--table-row-cells))
-            (if (md-mode--table-separator-line-p)
-                (setq separator (point)
-                      searching nil)
-              (unless (= (forward-line -1) 0)
-                (setq searching nil)))))))
-      (when separator
-        (goto-char separator)
-        (let ((separator-cells (md-mode--table-row-cells)))
-          (when (= (forward-line -1) 0)
-            (let ((begin (point))
-                  (header-cells (md-mode--table-row-cells)))
-              (when (and (= (length header-cells)
-                            (length separator-cells))
-                         (not (md-mode--inside-fenced-block-p separator)))
-                (goto-char separator)
-                (forward-line 1)
-                (while (and (not (eobp))
-                            (md-mode--table-row-cells))
-                  (forward-line 1))
-                (when (and (>= origin begin) (< origin (point)))
-                  (list begin (point) (length separator-cells)))))))))))
+    (let ((limit (pos-bol 2))
+          columns)
+      ;; A body row full of dashes is data.  Find the first valid
+      ;; delimiter in source order, including the line after point.
+      (while (and (not (bobp)) (not (eql (point) miss))
+                  (md-mode--table-row-p))
+        (forward-line -1))
+      (while (and (not columns) (< (point) limit) (zerop (forward-line)))
+        (setq columns (md-mode--table-delimiter-width)))
+      (when (and columns (not (md-mode--inside-fenced-block-p (point))))
+        (let ((begin (pos-bol 0)))
+          (forward-line)
+          (while (and (not (eobp)) (md-mode--table-row-p))
+            (forward-line))
+          (list begin (point) columns))))))
 
 (defun md-mode--table-line-p ()
   "Return non-nil when point is in a Markdown table."
@@ -1646,19 +1664,23 @@ When the region is active, use its lines as the callout body."
 
 (defun md-mode--match-table-header (limit)
   "Find a Markdown table header before LIMIT."
-  (let (matched)
-    (while (and (not matched)
-                (re-search-forward md-mode--table-row-regexp limit t))
-      (let ((begin (match-beginning 0))
-            (end (match-end 0)))
-        (when (and (not (md-mode--inside-fenced-block-p begin))
-                   (save-excursion
-                     (goto-char begin)
-                     (let ((bounds (md-mode--table-bounds)))
-                       (and bounds (= begin (car bounds))))))
-          (set-match-data (list begin end))
-          (setq matched t))))
-    matched))
+  ;; Search for the delimiter so even a header without pipes is visible.
+  (let ((start (point))
+        (stop (save-excursion (goto-char limit) (pos-eol 2)))
+        header)
+    (save-excursion
+      (while (and (not header)
+                  (re-search-forward md-mode--table-delimiter-regexp stop t))
+        (let ((begin (pos-bol 0)))
+          (when (and (<= start begin) (< begin limit)
+                     (<= (pos-eol 0) limit)
+                     (eql begin (car (md-mode--table-bounds))))
+            (setq header begin)))))
+    (when header
+      (goto-char header)
+      (end-of-line)
+      (set-match-data (list header (point)))
+      t)))
 
 (defun md-mode--match-table-row (limit)
   "Find a Markdown table row before LIMIT."
@@ -1682,7 +1704,7 @@ When the region is active, use its lines as the callout body."
       (point))))
 
 (defun md-mode--table-regions (start end)
-  "Return Markdown table regions intersecting START and END."
+  "Return table regions clipped to the line boundaries START and END."
   (save-excursion
     (goto-char start)
     (beginning-of-line)
@@ -1691,7 +1713,7 @@ When the region is active, use its lines as the callout body."
         (let ((bounds (md-mode--table-bounds)))
           (if bounds
               (progn
-                (push (cons (nth 0 bounds) (nth 1 bounds)) regions)
+                (push (cons (point) (min end (cadr bounds))) regions)
                 (goto-char (nth 1 bounds)))
             (forward-line 1))))
       (nreverse regions))))
@@ -1705,13 +1727,8 @@ When the region is active, use its lines as the callout body."
       (delete-overlay overlay))))
 
 (defun md-mode--add-table-overflow (start end window)
-  "Add table overflow overlays between START and END for WINDOW.
-
-Does nothing when `md-mode-clip-wide-tables' is nil or line
-wrapping is enabled — wrapped rows remain fully visible."
-  (when (and md-mode-clip-wide-tables
-             (not (md-mode--view-wrap-lines-p)))
-    (with-selected-window window
+  "Add table overflow overlays between START and END for WINDOW."
+  (with-selected-window window
     (save-excursion
       (goto-char start)
       (while (< (point) end)
@@ -1730,7 +1747,7 @@ wrapping is enabled — wrapped rows remain fully visible."
               (overlay-put overlay 'invisible t)
               (overlay-put overlay 'window window)
               (overlay-put overlay 'evaporate t))))
-        (forward-line 1))))))
+        (forward-line 1)))))
 
 (defun md-mode--view-wrap-lines-p ()
   "Return non-nil when the current view should wrap logical lines."
@@ -1754,13 +1771,19 @@ also keep wrapping enabled by `md-render-wrap-lines' or
   (let ((wanted (md-mode--desired-truncate-lines)))
     (unless (eq truncate-lines wanted)
       (setq-local truncate-lines wanted)))
-  (let ((regions (md-mode--table-regions start end)))
-    (dolist (window (get-buffer-window-list (current-buffer) nil t))
-      (dolist (region regions)
-        (md-mode--remove-table-overflow
-         (car region) (cdr region) window)
-        (md-mode--add-table-overflow
-         (car region) (cdr region) window)))))
+  ;; A jit-lock request can start or end in the middle of a row.
+  (when-let* (((< start end))
+              (windows (get-buffer-window-list (current-buffer) nil t)))
+    (let* ((beg (save-excursion (goto-char start) (pos-bol)))
+           (limit (save-excursion (goto-char (1- end)) (pos-bol 2)))
+           (regions (and md-mode-clip-wide-tables
+                         (not (md-mode--view-wrap-lines-p))
+                         (md-mode--table-regions beg limit))))
+      (dolist (window windows)
+        ;; A row that just lost its last pipe may still have an overlay.
+        (md-mode--remove-table-overflow beg limit window)
+        (dolist (region regions)
+          (md-mode--add-table-overflow (car region) (cdr region) window))))))
 
 (defun md-mode--truncate-tables-in-buffer ()
   "Refresh wide table overlays in the current buffer."
@@ -2064,7 +2087,9 @@ Preserve rendered properties when Font Lock is disabled or restarted."
                (indent (progn
                          (string-match "\\`[ \t]*" line)
                          (match-string 0 line))))
-          (push (cons indent (md-mode--split-table-row line)) rows))
+          (push (cons indent (or (md-mode--split-table-row line)
+                                 (list (string-trim line))))
+                rows))
         (forward-line 1))
       (nreverse rows))))
 

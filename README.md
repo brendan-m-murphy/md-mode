@@ -305,6 +305,18 @@ blocks, images and math still use md-mode's renderer.
 | M-S-Up / M-S-Down          | Delete / insert a row                       |
 | M-x md-mode-delete-table   | Delete the complete table at point          |
 
+Table commands use the first delimiter whose column count matches the
+preceding header. Later rows such as `| - | - |` keep their dashes as cell
+contents. Use `|-|-|` or `-|-` for a short delimiter. A leading `- ` in
+`- | -` starts a list item. A quote marker (`>`) also ends the table, even
+when the quoted text contains pipes. A single column can have a plain
+header such as `Name` above `| - |`.
+
+Source commands scan nearby rows. After a malformed delimiter or inside
+a continued list item, they can recognize a table where cmark-gfm still
+sees paragraph text. A blank line before the header makes the boundary
+explicit.
+
 Rows wider than the window overflow the window edge (`truncate-lines`
 is enabled) and the view follows the cursor as it moves right — the
 source row stays on one line, as Markdown requires.  Prefer the
@@ -570,6 +582,9 @@ reproducible random documents and the Pandoc guides. Run
 `sh test/run-block-conformance.sh` with the pinned cmark-gfm, TextUI
 and Pandoc source checkouts. GitHub Actions runs this in a separate job.
 The reference parser is a test dependency only.
+
+The [long table benchmark](test/table-performance.md) measures source
+highlighting, editing and preview with different parser settings.
 
 The renderer is split by concern and built on TextUI:
 
