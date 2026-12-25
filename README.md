@@ -308,8 +308,9 @@ blocks, images and math still use md-mode's renderer.
 Table commands use the first delimiter whose column count matches the
 preceding header. Later rows such as `| - | - |` keep their dashes as cell
 contents. Use `|-|-|` or `-|-` for a short delimiter. A leading `- ` in
-`- | -` starts a list item. A single column can have a plain header such
-as `Name` above `| - |`.
+`- | -` starts a list item. A quote marker (`>`) also ends the table, even
+when the quoted text contains pipes. A single column can have a plain
+header such as `Name` above `| - |`.
 
 Source commands scan nearby rows. After a malformed delimiter or inside
 a continued list item, they can recognize a table where cmark-gfm still

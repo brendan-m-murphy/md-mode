@@ -3202,6 +3202,58 @@ buffer?\" conflict (a hard error in batch)."
     (goto-char (point-min))
     (should (= (cadr (md-mode--table-bounds)) (pos-bol 4)))))
 
+(ert-deftest md-mode-long-table-quote-boundary ()
+  "Keep block quotes out of both the header and body during alignment."
+  (dolist (quote '("> x | y" "  >x | y" ">> x | y"))
+    (let ((source (concat "| a | b |\n|---|---|\n| 1 | 2 |\n" quote "\n")))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (goto-char (point-min))
+        (forward-line 2)
+        (md-mode-tab)
+        (should (equal (buffer-string) source))
+        (forward-line)
+        (should-not (md-mode--table-bounds)))
+      (with-temp-buffer
+        (insert quote "\n|---|---|\n| a | b |\n")
+        (md-mode)
+        (goto-char (point-min))
+        (should-not (md-mode--table-bounds))
+        (forward-line)
+        (should-not (md-mode--table-bounds))))))
+
+(ert-deftest md-mode-long-table-reject-malformed-preview ()
+  "Leave rows without a matching header and delimiter as plain text."
+  (dolist (source '("| a | b |\n|---|\n| x | y |\n"
+                    "|---|---|\n| x | y |\n"
+                    "| a | b |\n| x | y |\n"
+                    "| a | b |\n|---| : |\n"))
+    (dolist (parser '(regexp elisp))
+      (with-temp-buffer
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser parser)
+        (should-not (md-render-tables-present-p))
+        (md-mode-render)
+        (should-not md-mode--table-widgets)
+        (should (equal source (buffer-string)))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-long-table-preview-after-pipe-prose ()
+  "Check only the adjacent header and delimiter, respecting escaped pipes."
+  (with-temp-buffer
+    (let ((source "| prose |\n| a\\|b | c |\n|:-|-:|"))
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'regexp)
+      (md-mode-render)
+      (should (string-prefix-p "| prose |\n" (buffer-string)))
+      (should (= 1 (length md-mode--table-widgets)))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
 (ert-deftest md-mode-long-table-plain-header ()
   "Keep the text of a one-column header without an outer pipe."
   (dolist (row '(0 1 2))

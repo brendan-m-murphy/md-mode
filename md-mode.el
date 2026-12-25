@@ -1579,15 +1579,20 @@ When the region is active, use its lines as the callout body."
   (rx line-start (* (any "-: \t")) "|" (* (any "-:| \t\r")) line-end)
   "Match a possible table delimiter with at least one pipe.")
 
+(defun md-mode--table-container-marker-p ()
+  "Return non-nil for a list or quote marker at the start of this line."
+  (or (looking-at-p md-mode--list-item-regexp)
+      (looking-at-p (rx (* (any " \t")) ">"))))
+
 (defun md-mode--table-delimiter-width ()
   "Return the column count if this delimiter matches the preceding header."
   (save-excursion
     (when-let* (((looking-at-p md-mode--table-delimiter-regexp))
-                ((not (looking-at-p md-mode--list-item-regexp)))
+                ((not (md-mode--table-container-marker-p)))
                 (cells (md-mode--table-row-cells))
                 ((md-render--table-separator-cells-p cells))
                 ((zerop (forward-line -1)))
-                ((not (looking-at-p md-mode--list-item-regexp))))
+                ((not (md-mode--table-container-marker-p))))
       (if-let* ((header (md-mode--table-row-cells)))
           (and (= (length cells) (length header)) (length cells))
         ;; Plain text can head a single column.  Exclude block markers,
@@ -1598,11 +1603,14 @@ When the region is active, use its lines as the callout body."
              1)))))
 
 (defun md-mode--table-row-p ()
-  "Return non-nil for a possible pipe row outside a list marker."
+  "Return non-nil for a possible pipe row outside a list or quote."
   (save-excursion
     (beginning-of-line)
-    (and (looking-at-p (rx (* (or (not (any "|\\\n")) (seq "\\" nonl))) "|"))
-         (not (looking-at-p md-mode--list-item-regexp))
+    ;; A leading pipe already rules out a list or quote marker.
+    (and (or (eq (char-after) ?|)
+             (and (looking-at-p
+                   (rx (* (or (not (any "|\\\n")) (seq "\\" nonl))) "|"))
+                  (not (md-mode--table-container-marker-p))))
          ;; Like `md-mode--split-table-row', discard a lone trimmed pipe.
          (not (looking-at-p (rx (* (any " \t\r")) "|" (* (any " \t\r"))
                                 line-end))))))

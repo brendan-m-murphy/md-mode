@@ -6,15 +6,15 @@ Each entry shows **before → after** in milliseconds. Smaller is faster.
 
 | Operation | 250 rows | 1,000 rows | 4,000 rows |
 | --- | ---: | ---: | ---: |
-| Highlight source | 6.18 → 3.19 | 59.20 → 12.73 | 765.29 → 51.27 |
-| Edit and find table bounds | 3.21 → 0.32 | 12.33 → 1.21 | 48.63 → 5.03 |
-| Preview, both parsers set to Elisp | 26.62 → 14.49 | 273.48 → 56.39 | 3,606.71 → 282.03 |
-| Preview, both parsers set to regexp | 27.50 → 12.66 | 265.66 → 54.38 | 3,636.91 → 256.34 |
-| Preview, Elisp inline and regexp blocks (mixed) | 29.93 → 15.79 | 273.38 → 63.15 | 3,683.60 → 277.79 |
+| Highlight source | 6.18 → 3.16 | 59.20 → 12.37 | 765.29 → 49.92 |
+| Edit and find table bounds | 3.21 → 0.17 | 12.33 → 0.80 | 48.63 → 3.19 |
+| Preview, both parsers set to Elisp | 26.62 → 14.78 | 273.48 → 57.19 | 3,606.71 → 261.91 |
+| Preview, both parsers set to regexp | 27.50 → 12.50 | 265.66 → 51.28 | 3,636.91 → 258.67 |
+| Preview, Elisp inline and regexp blocks (mixed) | 29.93 → 15.35 | 273.38 → 64.26 | 3,683.60 → 292.60 |
 
 With 500 body rows and a short delimiter (`|--|--|--|`), activation time for
 `md-mode` fell from 1,073.72 to 0.02 ms. The time to highlight the whole buffer
-after activation fell from 2,184.16 to 6.37 ms. Previously these rows
+after activation fell from 2,184.16 to 6.22 ms. Previously these rows
 triggered repeated backward searches. Source commands now recognize one
 or more hyphens per column, and a failed lookup lets the next row stop
 searching at that line.

@@ -83,20 +83,21 @@ Rows inside AVOID-RANGES or starting with frozen text do not count."
   end)
 
 (defun md-render--raw-table-end (start avoid-ranges)
-  "Return (END . ROWS) for the raw rows that begin at START.
-Rows inside AVOID-RANGES or starting with frozen text end the table."
-  (let ((end nil)
-        (rows 0)
-        (line start))
-    (while (and (< line (point-max))
-                (md-render--table-row-at-p line)
-                (not (get-text-property line 'md-render-frozen))
-                (not (md-render-in-avoid-range-p
-                      line (md-render--line-end line) avoid-ranges)))
-      (setq end (md-render--line-end line)
-            rows (1+ rows)
-            line (1+ end)))
-    (cons end rows)))
+  "Return the end of a table with a candidate header at START, or nil.
+Require a matching delimiter immediately below, outside AVOID-RANGES.
+Only then scan the body, so rejected headers cost at most two rows."
+  (when-let* ((header-end (md-render--line-end start))
+              (delimiter (1+ header-end))
+              ((< delimiter (point-max)))
+              ((md-render--table-row-at-p delimiter))
+              ((not (get-text-property delimiter 'md-render-frozen)))
+              (end (md-render--line-end delimiter))
+              ((not (md-render-in-avoid-range-p delimiter end avoid-ranges)))
+              (cells (md-render--table-row-cells delimiter end))
+              ((md-render--table-separator-cells-p cells))
+              ((= (length cells)
+                  (length (md-render--table-row-cells start header-end)))))
+    (md-render--table-extension-end end avoid-ranges)))
 
 (autoload 'md-parse-block-tables "md-parse-block")
 
@@ -140,15 +141,13 @@ appended to its stored source.  AVOID-RANGES are skipped."
          ((and (= pos (md-render--line-start pos))
                (not (get-text-property pos 'md-render-frozen))
                (md-render--table-row-at-p pos))
-          (pcase-let ((`(,end . ,rows) (md-render--raw-table-end
-                                        pos avoid-ranges)))
-            (if (and end (>= rows 2))
-                (progn
-                  (push (list :start pos :end end
-                              :source (buffer-substring pos end))
-                        tables)
-                  (setq pos (min (point-max) (1+ end))))
-              (setq pos (min (point-max) (1+ (md-render--line-end pos)))))))
+          (if-let* ((end (md-render--raw-table-end pos avoid-ranges)))
+              (progn
+                (push (list :start pos :end end
+                            :source (buffer-substring pos end))
+                      tables)
+                (setq pos (min (point-max) (1+ end))))
+            (setq pos (min (point-max) (1+ (md-render--line-end pos))))))
          (t (setq pos (min (point-max) (1+ (md-render--line-end pos))))))))
     (nreverse tables)))
 
