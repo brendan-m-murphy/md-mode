@@ -244,6 +244,16 @@ remain in the source with their original markers."
          (not (plist-get note :number))))
      blocks)))
 
+(defun md-parse-block--task-marker-p ()
+  "Check for a checkbox immediately after the line's first list marker.
+Like cmark-gfm, leave a checkbox after a quote or second marker literal."
+  (and (looking-at-p (rx "[" (any " xX") "]" blank))
+       (let ((box (point)))
+         (save-excursion
+           (beginning-of-line)
+           (skip-chars-forward " \t")
+           (and (md-parse-inline--item-indent nil t) (= (point) box))))))
+
 (defun md-parse-block--scan ()
   "Collect prose, headings, rules, tables, fences and definitions."
   (goto-char (point-min))
@@ -358,9 +368,13 @@ remain in the source with their original markers."
                    blocks))
             (t
              (when (and (not paragraph) (integerp (car (last parents)))
-                        (looking-at (rx "[" (any " xX") "]" blank)))
-               (goto-char (match-end 0)))
-             (push (list (point) (pos-eol) 0) paragraph)))
+                        (md-parse-block--task-marker-p))
+               (forward-char 3)
+               (skip-chars-forward " \t"))
+             ;; An empty task cannot accept a lazy paragraph continuation.
+             (if (eolp)
+                 (setq empty-item t)
+               (push (list (point) (pos-eol) 0) paragraph))))
            (forward-line)))))
      (flush)
      (close-notes parents))

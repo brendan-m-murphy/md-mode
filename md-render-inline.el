@@ -143,7 +143,9 @@ one layer per round."
 (defun md-render--mark-heading (start end level)
   "Give the heading title from START to END its LEVEL face and context."
   (let ((face (md-render--header-face level)))
-    (add-face-text-property start end face)
+    ;; Parsed headings are styled after inline code and links.  Keep
+    ;; their foreground colours ahead of the heading face.
+    (add-face-text-property start end face (eq md-render-block-parser 'elisp))
     (put-text-property start end 'md-render-line-context
                        (list :kind 'heading :level level :face face))))
 

@@ -76,8 +76,8 @@ With FORCE, include a final heading without a terminating newline."
            (push (md-render--track-heading node) headings)))
         ('thematic-break
          ;; Protect spaced rules such as * * * from regexp emphasis.
-         (md-render--draw-divider (plist-get node :start)
-                                  (plist-get node :end)))))
+         (md-render--draw-divider (plist-get node :start) (plist-get node :end)
+                                  (memq 'quote (plist-get node :parents))))))
     headings))
 
 (cl-defun md-render-replace-markup (&key force (render-images t)

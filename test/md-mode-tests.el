@@ -1359,9 +1359,11 @@
                        '((1 "First") (2 "[Second](url)")
                          (1 "Third *part* and `code`") (3 "Last#"))))
         (should (md-mode-tests--has-face-p "Second" 'md-render-header-2))
+        (should (eq 'md-render-link (car (md-mode-tests--face-at "Second"))))
         (should (equal "url" (md-render-link-url-at-point (1- (point)))))
         (should (md-mode-tests--has-face-p "part" 'md-render-italic))
-        (should (md-mode-tests--has-face-p "code" 'md-render-inline-code))
+        (should (eq 'md-render-inline-code
+                    (car (md-mode-tests--face-at "code"))))
         (should (md-mode-tests--has-face-p "code" 'md-render-header-1))
         (should-not (md-mode-tests--has-face-p ">" 'md-render-header-1))
         (should-not (string-search "##" (buffer-string)))
@@ -1401,12 +1403,25 @@
         (dolist (marker '("- - -" "* * *" "___" "---"))
           (search-forward marker)
           (let ((display (get-text-property (1- (point)) 'display)))
-            (if (equal marker "___")
-                (should-not display)
-              (should (equal display "            \n")))))
+            (pcase marker
+              ("___" (should-not display))
+              ("- - -" (should (equal display "            ")))
+              (_ (should (equal display "            \n"))))))
         (should (equal source (md-render-reconstruct (point-min) (point-max))))
         (md-mode-show-source)
         (should (equal source (buffer-string)))))))
+
+(ert-deftest md-mode-parsed-heading-after-empty-task ()
+  "End an empty task before an unindented Setext heading."
+  (let ((source "- [ ] \nTitle\n---\n"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp)
+      (md-mode-render)
+      (should (md-mode-tests--has-face-p "Title" 'md-render-header-2))
+      (should (equal (buffer-string) "- [ ] \nTitle\n"))
+      (should (equal source (md-render-reconstruct (point-min) (point-max)))))))
 
 (ert-deftest md-mode-parsed-heading-after-definitions ()
   "Leave definitions outside the title and preserve indented heading source."

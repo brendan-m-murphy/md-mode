@@ -35,10 +35,11 @@
 
 ;;;; Dividers
 
-(defun md-render--draw-divider (start end)
-  "Display the thematic break from START to END as a rule."
+(defun md-render--draw-divider (start end &optional quoted)
+  "Display the thematic break from START to END as a rule.
+When QUOTED, use the source newline alone to keep the quote bar continuous."
   (let ((rule (concat (propertize (make-string 12 ?\s) 'face '(:underline t))
-                      "\n")))
+                      (unless quoted "\n"))))
     (add-text-properties
      start end
      `(display ,rule md-render-frozen t
@@ -197,7 +198,8 @@ so quotes and panels share one left edge."
             (goto-char start)
             (while (search-forward ">" prefix-end t)
               (put-text-property (1- (point)) (point) 'display bar)))
-          (add-face-text-property start (1- end) 'md-render-blockquote)
+          (add-face-text-property start (1- end) 'md-render-blockquote
+                                  (eq md-render-block-parser 'elisp))
           (add-text-properties
            start end
            `(md-render-frozen t
