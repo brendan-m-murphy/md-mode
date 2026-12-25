@@ -795,7 +795,10 @@ alone clears the missing entry without introducing a new failure."
        (footnotes 4 "z1[^a]\n\n[^a]: z2[^b]\n\n[^b]: **z3**\n")
        (footnotes 5 "`[^a]` \\[^b] [^c](/u)\n\n[^a]: z1\n[^b]: z2\n[^c]: z3\n")
        (footnotes 6 ,(concat "z1[^a<b] [^x<i>] [^a`b`]\n\n"
-                             "[^a<b]: z2\n[^x<i>]: z3\n[^a`b`]: z4\n")))
+                             "[^a<b]: z2\n[^x<i>]: z3\n[^a`b`]: z4\n"))
+       (footnotes 7 "[^m]:[^m]:z1[^m]\n")
+       (footnotes 8 "z1[^m]\n\n[^m]: z2\n    [^M]: *z3*\n\n[^m]: z4\n")
+       (footnotes 9 "[^m]: z1[^m]\n\n[^m]:[^m]: *z2*\n"))
      (lambda (case expected actual)
        (ert-info ((nth 2 case))
          (should (equal (nth 4 expected) (nth 4 actual)))

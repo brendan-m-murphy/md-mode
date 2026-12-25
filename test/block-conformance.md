@@ -49,7 +49,8 @@ The opt-in parser matches cmark-gfm on prose grouping in all 360
 upstream examples and all 20 Pandoc files. The footnote changes closed
 the last three upstream gaps (`extensions:23`, `extensions:25` and
 `regression:25`). A definition can start immediately after the colon.
-The first matching definition supplies the body, and only referenced
+The first matching definition to close supplies the body, including
+when a nested definition reuses its parent's label. Only referenced
 definitions contribute prose.
 
 The generated checks compare grouping and the inline styles of marked

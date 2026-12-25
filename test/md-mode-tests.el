@@ -1157,6 +1157,51 @@
       (md-mode-show-source)
       (should (equal source (buffer-string))))))
 
+(ert-deftest md-mode-footnote-nested-duplicate ()
+  "Use the first definition to close, keeping markers in source order."
+  (with-temp-buffer
+    (insert "[^m]:[^M]:*inside*[^m]\n\n[^m]: *later*\n")
+    (let* ((doc (md-parse-block-document))
+           (notes (plist-get doc :footnotes)))
+      (should (equal (mapcar (lambda (note) (plist-get note :number)) notes)
+                     '(nil 1 nil)))
+      (should (= 6 (plist-get (cadr notes) :start)))
+      (pcase-let ((`((em ,_ ,left ,right ,_)) (md-parse-inline 'elisp)))
+        (should (equal "inside" (buffer-substring left right)))))))
+
+(ert-deftest md-mode-footnote-deferred-resolution ()
+  "Share the block scan and resolve notes once, only on demand."
+  (with-temp-buffer
+    (insert "See[^n].\n\n[^n]: *body*\n\n~~~\ncode\n~~~\n")
+    (md-mode)
+    (setq-local md-render-block-parser 'elisp)
+    (let ((resolve (symbol-function 'md-parse-block--resolve-notes))
+          (calls 0))
+      (cl-letf (((symbol-function 'md-parse-block--resolve-notes)
+                 (lambda (&rest args)
+                   (cl-incf calls)
+                   (apply resolve args))))
+        (dotimes (i 2)
+          (goto-char (point-min))
+          (insert "x")
+          (font-lock-ensure)
+          (let ((fence (car (md-parse-block-fences))))
+            (should (equal "code" (md-parse-block-body fence)))
+            (should-not (md-parse-block-tables))
+            (should (= i calls))
+            (should (md-parse-inline 'elisp))
+            (should (eq fence (car (plist-get (md-parse-block-document)
+                                              :fences))))
+            (should (= (1+ i) calls))))))))
+
+(ert-deftest md-mode-footnote-cache-ignores-search-settings ()
+  "Keep references inside autolinks inactive regardless of the first caller."
+  (with-temp-buffer
+    (insert "HTTPS://example.org/x[^n]z\n\n[^n]: *note*\n")
+    (let ((case-fold-search nil))
+      (md-parse-block-document))
+    (should (equal '(link) (mapcar #'car (md-parse-inline 'elisp))))))
+
 (ert-deftest md-mode-footnote-cache ()
   "Resolve notes again when a reference changes or becomes inaccessible."
   (with-temp-buffer

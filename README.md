@@ -283,9 +283,11 @@ Use this[^source].
 ```
 
 Definitions stay where you wrote them. Repeated references share a
-number and the first matching definition wins. Missing references stay
-literal. Unused and duplicate definitions remain visible and their
-prose skips inline styling. Switching back restores the original labels.
+number. If several definitions use the same label, the first to close
+wins. A nested definition therefore takes precedence over its parent.
+Missing references stay literal. Unused and duplicate definitions remain
+visible and their prose skips inline styling. Switching back restores
+the original labels.
 
 Use `(setq-local md-render-block-parser 'regexp)` to return to the
 default. See the [block report](test/block-conformance.md) for results.

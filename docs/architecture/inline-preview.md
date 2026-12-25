@@ -76,13 +76,18 @@ Closing a paragraph collects leading definitions into `:references`.
 The second pass can then resolve forward links with the first matching
 definition.
 
-The `:footnotes` list records every definition in source order. After
-collecting links, the block parser runs the inline scanner on prose
-containing `[^`. This keeps escapes, code and link targets out of the
-reference count. Each resolved definition records its number in order
-of first use and the source ranges of its references. The renderer
-displays numbered markers in place and looks up jump targets after
-layout, since a table or panel can move them.
+The `:footnotes` list records every definition in source order. The
+scan also records definitions in closing order, so a nested definition
+wins over its parent if both use the same label. Fence and table lookups
+use this scan directly. Source highlighting never needs to number notes.
+
+The first call to `md-parse-block-document` for the cached scan resolves
+footnotes once. It runs the inline scanner on prose containing `[^` to
+keep escapes, code and link targets out of the reference count. Each
+resolved definition records its number in order of first use and the
+source ranges of its references. The renderer displays numbered markers
+in place and looks up jump targets after layout, since a table or panel
+can move them.
 
 Unused and duplicate definitions contribute no prose to `:nodes`.
 The `:fences` and `:tables` indexes still cover the entire source so

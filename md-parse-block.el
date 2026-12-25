@@ -192,11 +192,15 @@ Return the new parents and residual indentation at the next token."
 
 (defun md-parse-block--resolve-notes (notes blocks references)
   "Number NOTES in order of use in BLOCKS after collecting REFERENCES.
+NOTES are in closing order, so a nested definition wins over its parent.
 Return the active blocks in source order.  Unused and duplicate notes
 remain in the source with their original markers."
   (let ((index (make-hash-table :test #'equal))
+        (case-fold-search t)
         (number 0))
     (dolist (note notes)
+      ;; A previous attempt may have been interrupted during numbering.
+      (setf (plist-get note :number) nil (plist-get note :uses) nil)
       (when-let* ((key (md-parse-inline--key (plist-get note :label)))
                   ((not (gethash key index))))
         (puthash key note index)))
@@ -225,9 +229,14 @@ remain in the source with their original markers."
   (goto-char (point-min))
   (let ((tab-width 4) (case-fold-search t)
         (references (make-hash-table :test #'equal))
-        parents paragraph html table tables blocks fences notes empty-item)
+        parents paragraph html table tables blocks fences notes closed empty-item)
     (cl-labels
-     ((flush (&optional type)
+     ((close-notes (containers)
+        ;; cmark-gfm registers definitions on exit, innermost first.
+        (when notes
+          (dolist (parent (reverse containers))
+            (when (consp parent) (push parent closed)))))
+      (flush (&optional type)
         (when paragraph
           (let ((lines (md-parse-block--definitions
                         (nreverse paragraph) references)))
@@ -251,6 +260,7 @@ remain in the source with their original markers."
          (setq empty-item nil)
          (when (and rest (not lazy))
            (flush)
+           (close-notes rest)
            (setq parents (butlast parents (length rest))
                  html nil table nil))
          ;; Keep the old path until any paragraph under it has closed.
@@ -323,15 +333,21 @@ remain in the source with their original markers."
                (goto-char (match-end 0)))
              (push (list (point) (pos-eol) 0) paragraph)))
            (forward-line)))))
-     (flush))
+     (flush)
+     (close-notes parents))
     (dolist (node tables)
       (setf (plist-get node :rows) (nreverse (plist-get node :rows))))
-    (setq blocks (nreverse blocks)
-          notes (nreverse notes))
-    (when notes
-      (setq blocks (md-parse-block--resolve-notes notes blocks references)))
-    (list :nodes blocks :fences (nreverse fences) :tables (nreverse tables)
-          :footnotes notes :references references)))
+    (list :nodes (nreverse blocks) :fences (nreverse fences)
+          :tables (nreverse tables) :references references
+          :footnotes (nreverse notes) :pending-notes (nreverse closed))))
+
+(defun md-parse-block--structure ()
+  "Cache block structure without resolving footnotes for source editing."
+  (let ((key (list (buffer-chars-modified-tick) (point-min) (point-max))))
+    (unless (equal key (car md-parse-block--cache))
+      (setq md-parse-block--cache
+            (cons key (save-excursion (save-match-data (md-parse-block--scan))))))
+    (cdr md-parse-block--cache)))
 
 (defun md-parse-block-document ()
   "Return the cached Markdown document for the accessible region.
@@ -346,17 +362,21 @@ The :references table contains the first definition of each normalized key.
 Each leaf records :type, :start, :end, :parents and logical :lines.
 Parents are quote symbols, item widths or footnote plists, outermost first.
 Each line is a (BEGIN END PADDING) slice with an exclusive end position."
-  (let ((key (list (buffer-chars-modified-tick) (point-min) (point-max))))
-    (unless (equal key (car md-parse-block--cache))
-      (setq md-parse-block--cache
-            (cons key (save-excursion (save-match-data (md-parse-block--scan))))))
-    (cdr md-parse-block--cache)))
+  (let ((doc (md-parse-block--structure)))
+    (when-let* ((notes (plist-get doc :pending-notes)))
+      (save-excursion
+        (save-match-data
+          (setf (plist-get doc :nodes)
+                (md-parse-block--resolve-notes
+                 notes (plist-get doc :nodes) (plist-get doc :references))
+                (plist-get doc :pending-notes) nil))))
+    doc))
 
 (defun md-parse-block-fences ()
   "Return read-only fence nodes in the accessible buffer, in source order.
 In addition to the fields in `md-parse-block-document', each fence has
 delimiter positions :open and :close (nil if unclosed) and :language."
-  (plist-get (md-parse-block-document) :fences))
+  (plist-get (md-parse-block--structure) :fences))
 
 (defun md-parse-block-tables ()
   "Return read-only table nodes in source order for the accessible buffer.
@@ -364,7 +384,7 @@ Each table records :parents, :width and :rows from header through delimiter
 and body.  Each row holds (BEGIN . END) cell ranges, excluding prefixes and
 pipes.  The :start and :end bounds span the original table from the first
 header character through the last row, excluding its final newline."
-  (plist-get (md-parse-block-document) :tables))
+  (plist-get (md-parse-block--structure) :tables))
 
 (defun md-parse-block-body (node)
   "Return the logical text in NODE without container prefixes."
