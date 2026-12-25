@@ -43,6 +43,22 @@ renderer matches all 229 on position and depth and finds none in the
 other 283. Its fence results remain exact in all 497 generated documents
 containing fences.
 
+### Opt-in block quotes
+
+With both parsers set to `elisp`, **512 of 512 generated quote documents**
+match cmark-gfm on every line, up from 37 at `23f1569`. The check covers
+3,017 source lines, including lines outside quotes. It counts the
+enclosing `block_quote` nodes for each line and compares that depth
+with the bars in the preview's line prefix and display strings. It also
+checks the wrap prefix. Adjacent markers sharing one display object
+count as a single replacement.
+
+This checks Emacs text properties in batch mode. It does not measure
+pixel alignment or exercise graphical redisplay. The regexp inline
+renderer can collapse a multiline link destination onto one line, so
+only the Elisp inline renderer gets the line-by-line comparison. Both
+renderers must reconstruct the exact source and switch back cleanly.
+
 ### Opt-in headings and horizontal rules
 
 In the 512 generated heading documents, **both native previews match

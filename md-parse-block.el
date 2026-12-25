@@ -31,18 +31,20 @@
   "Match a footnote definition and capture its label.")
 
 (defun md-parse-block--continue (parents)
-  "Consume the matching prefix of PARENTS and return remaining containers.
+  "Consume the matching prefix of PARENTS.
+Return the remaining containers, unused columns and quote positions.
 Each quote needs a marker.  Each item needs its content indentation,
 except on blank lines.  Footnotes require four columns or a completely
 empty physical line.  Keep the unused columns of a split tab."
-  (let ((extra 0) done)
+  (let ((extra 0) markers done)
     (while (and parents (not done))
       (let ((start (point)) (base (- (current-column) extra)))
         (skip-chars-forward " \t")
         (cond
          ((eq (car parents) 'quote)
           (if (and (< (- (current-column) base) 4) (eq (char-after) ?>))
-              (progn (forward-char)
+              (progn (push (point) markers)
+                     (forward-char)
                      (setq extra (md-parse-block--indent 1)))
             (setq done t)))
          ((consp (car parents))
@@ -59,7 +61,7 @@ empty physical line.  Keep the unused columns of a split tab."
           (setq extra (md-parse-block--indent (- (car parents) extra))))
          (t (setq done t)))
         (if done (goto-char start) (pop parents))))
-    (cons parents extra)))
+    (list parents extra (nreverse markers))))
 
 (defun md-parse-block--read-fence (parents indent)
   "Read the fence at point under PARENTS with opening offset INDENT.
@@ -76,7 +78,7 @@ Leave point at the first line outside the block."
     (forward-line)
     (while (not (or done (eobp)))
       (pcase-let* ((line (point))
-                   (`(,rest . ,extra) (md-parse-block--continue parents))
+                   (`(,rest ,extra ,_) (md-parse-block--continue parents))
                    (base (- (current-column) extra))
                    (body (point)))
         (skip-chars-forward " \t")
@@ -109,14 +111,15 @@ Leave point at the first line outside the block."
 
 (defun md-parse-block--open (base paragraph)
   "Consume new containers relative to BASE, possibly interrupting PARAGRAPH.
-Return the new parents and residual indentation at the next token."
-  (let (added indent item done)
+Return the new parents, residual indentation and quote positions."
+  (let (added indent item markers done)
     (while (not done)
       (skip-chars-forward " \t")
       (setq indent (- (current-column) base))
       (cond
        ((>= indent 4) (setq done t))
        ((eq (char-after) ?>)
+        (push (point) markers)
         (forward-char)
         (push 'quote added)
         (let ((extra (md-parse-block--indent 1)))
@@ -137,7 +140,7 @@ Return the new parents and residual indentation at the next token."
         (setq base (car item)))
        (t (setq done t)))
       (setq paragraph nil))
-    (cons (nreverse added) indent)))
+    (list (nreverse added) indent (nreverse markers))))
 
 (defun md-parse-block--definitions (lines references)
   "Read leading definitions from LINES into REFERENCES and return prose."
@@ -259,7 +262,8 @@ Like cmark-gfm, leave a checkbox after a quote or second marker literal."
   (goto-char (point-min))
   (let ((tab-width 4) (case-fold-search t)
         (references (make-hash-table :test #'equal))
-        parents paragraph html table tables blocks fences notes closed empty-item)
+        parents paragraph html table tables blocks fences notes closed
+        empty-item quote-lines)
     (cl-labels
      ((close-notes (containers)
         ;; cmark-gfm registers definitions on exit, innermost first.
@@ -290,7 +294,7 @@ Like cmark-gfm, leave a checkbox after a quote or second marker literal."
                  'cell parents (list (list (car range) (cdr range) 0)))
                 blocks))))
      (while (not (eobp))
-       (pcase-let* ((`(,rest . ,extra) (md-parse-block--continue parents))
+       (pcase-let* ((`(,rest ,extra ,markers) (md-parse-block--continue parents))
                     (base (- (current-column) extra))
                     (lazy (and rest paragraph (md-parse-block--lazy-p base)))
                     (indent 0)
@@ -306,8 +310,10 @@ Like cmark-gfm, leave a checkbox after a quote or second marker literal."
          ;; Keep the old path until any paragraph under it has closed.
          (if html
              (skip-chars-forward " \t")
-           (pcase-let ((`(,added . ,offset) (md-parse-block--open base paragraph)))
-             (setq indent offset)
+           (pcase-let ((`(,added ,offset ,opened)
+                        (md-parse-block--open base paragraph)))
+             (setq indent offset
+                   markers (nconc markers opened))
              (when added
                (flush)
                (dolist (parent added)
@@ -329,6 +335,11 @@ Like cmark-gfm, leave a checkbox after a quote or second marker literal."
              (push node fences)
              (push node blocks)))
           (t
+           ;; Fence panels draw their own prefixes.  Store only lines
+           ;; where the renderer can decorate the original source.
+           (let ((missing (if lazy (cl-count 'quote rest) 0)))
+             (when (or markers (> missing 0))
+               (push (list (pos-bol) markers missing) quote-lines)))
            (when (and (not html) (< indent 4))
              (setq html (md-parse-inline--html-block paragraph)))
            (cond
@@ -381,6 +392,7 @@ Like cmark-gfm, leave a checkbox after a quote or second marker literal."
     (dolist (node tables)
       (setf (plist-get node :rows) (nreverse (plist-get node :rows))))
     (list :nodes (nreverse blocks) :fences (nreverse fences)
+          :quote-lines (nreverse quote-lines)
           :tables (nreverse tables) :references references
           :footnotes (nreverse notes) :pending-notes (nreverse closed))))
 
@@ -399,6 +411,10 @@ headings, thematic breaks, cells and fences in source order.
 Unused footnote definitions remain in the buffer.  The :fences and
 :tables indexes cover the source for editing and layout, including
 blocks in unused definitions.
+Outside fences, :quote-lines lists (BEGIN MARKERS MISSING) in source
+order.  BEGIN starts the line, MARKERS lists its quote positions from
+outermost to innermost, and MISSING counts quote levels carried over
+by a lazy paragraph continuation without explicit markers.
 The :footnotes list records each definition in source order.  Its :start
 and :end bound the bracketed label, :number is assigned by first use
 or nil, and :uses lists (BEGIN . END) reference ranges in source order.

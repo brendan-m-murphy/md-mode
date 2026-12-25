@@ -163,7 +163,7 @@ Each callout kind tints this panel with its own accent color; see
   "Select block detection for source and preview.
 The default `regexp' uses the original detectors.  With `elisp', source
 and preview share fence nodes.  Preview also uses parsed headings,
-thematic breaks and tables.
+block quotes, thematic breaks and tables.
 When `md-mode-inline-parser' is also `elisp', parse logical paragraphs
 without container prefixes and number footnote references in place."
   :type '(choice (const regexp) (const elisp))
