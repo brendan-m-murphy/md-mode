@@ -305,6 +305,17 @@ blocks, images and math still use md-mode's renderer.
 | M-S-Up / M-S-Down          | Delete / insert a row                       |
 | M-x md-mode-delete-table   | Delete the complete table at point          |
 
+Table commands use the first delimiter whose column count matches the
+preceding header. Later rows such as `| - | - |` keep their dashes as cell
+contents. Use `|-|-|` or `-|-` for a short delimiter. A leading `- ` in
+`- | -` starts a list item. A single column can have a plain header such
+as `Name` above `| - |`.
+
+Source commands scan nearby rows. After a malformed delimiter or inside
+a continued list item, they can recognize a table where cmark-gfm still
+sees paragraph text. A blank line before the header makes the boundary
+explicit.
+
 Rows wider than the window overflow the window edge (`truncate-lines`
 is enabled) and the view follows the cursor as it moves right — the
 source row stays on one line, as Markdown requires.  Prefer the

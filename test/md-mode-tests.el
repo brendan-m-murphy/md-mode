@@ -3148,6 +3148,98 @@ buffer?\" conflict (a hard error in batch)."
     (should (equal (get-text-property (1- (point)) 'md-render-url)
                    "https://example.com"))))
 
+(ert-deftest md-mode-long-table-tab-preserves-dashes ()
+  "Keep dash cells as data when entering the table on any body row."
+  (dolist (dash '("| -    | -    |" "| ---  | ---  |" "| :--: | --:  |"))
+    (let ((source (concat "| Name | Note |\n|------|------|\n"
+                          "| a    | b    |\n" dash "\n| c    | d    |\n")))
+      (dolist (row '(2 3 4))
+        (with-temp-buffer
+          (insert source)
+          (md-mode)
+          (goto-char (point-min))
+          (forward-line row)
+          (forward-char 2)
+          (setq md-mode--table-bounds-cache nil)
+          (set-buffer-modified-p nil)
+          (md-mode-tab)
+          (should (equal (buffer-string) source))
+          (should-not (buffer-modified-p))
+          (should (= (line-number-at-pos) (1+ row)))
+          (should (= (md-mode--table-cell-index) 1)))))))
+
+(ert-deftest md-mode-long-table-first-valid-delimiter ()
+  "Skip mismatched delimiters and keep the true header after an edit."
+  (with-temp-buffer
+    (insert "a|b|c\n-|- \nName|Note\n-|-\nupper|row\n-|-\nlast|row")
+    (md-mode)
+    (goto-char (point-min))
+    (should-not (md-mode--table-bounds))
+    (forward-line 2)
+    (let ((header (point)))
+      (forward-line 2)
+      (insert "x")
+      (should (equal (md-mode--table-bounds) (list header (point-max) 2)))
+      (font-lock-ensure (pos-bol) (pos-eol))
+      (should-not (md-mode-tests--has-face-p "upper" 'md-render-table-header))
+      (font-lock-ensure)
+      (should (md-mode-tests--has-face-p "Name" 'md-render-table-header)))))
+
+(ert-deftest md-mode-long-table-list-boundary ()
+  "Keep a list item starting with a pipe out of table commands."
+  (dolist (source '("a | b\n- | -\n" "a | b\n  -\t| -\n"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (goto-char (point-min))
+      (should-not (md-mode--table-bounds))
+      (forward-line)
+      (should-not (md-mode--table-bounds))
+      (md-mode-align-tables)
+      (should (equal source (buffer-string)))))
+  (with-temp-buffer
+    (insert "a|b\n-|-\nc|d\n- | -\n")
+    (goto-char (point-min))
+    (should (= (cadr (md-mode--table-bounds)) (pos-bol 4)))))
+
+(ert-deftest md-mode-long-table-plain-header ()
+  "Keep the text of a one-column header without an outer pipe."
+  (dolist (row '(0 1 2))
+    (with-temp-buffer
+      (insert "text\n| - |\n| a |\n")
+      (md-mode)
+      (goto-char (point-min))
+      (forward-line row)
+      (should (equal (md-mode--table-bounds) (list 1 (point-max) 1)))
+      (md-mode-tab)
+      (should (equal (buffer-string) "| text |\n|------|\n| a    |\n"))
+      (should (looking-at-p (if (= row 2) "text" "a")))))
+  (with-temp-buffer
+    (insert "text\n| - |\n")
+    (md-mode)
+    (font-lock-ensure)
+    (should (md-mode-tests--has-face-p "text" 'md-render-table-header)))
+  (dolist (line '("" " " "|" "# heading" "    code" "- list" "> quote"
+                  "---" "* * *" "~~~" "```"))
+    (with-temp-buffer
+      (insert line "\n| - |\n")
+      (goto-char (point-min))
+      (should-not (md-mode--table-bounds)))))
+
+(ert-deftest md-mode-long-table-preview-dashes ()
+  "Show dash cells outside the delimiter in both table previews."
+  (dolist (parser '(regexp elisp))
+    (with-temp-buffer
+      (let ((source "| - | - |\n|---|---|\n| - | - |\n| --- | --- |\n"))
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser parser)
+        (md-mode-render)
+        (should (= (how-many "│ +- +│" (point-min) (point-max)) 2))
+        (should (string-search "│ --- " (buffer-string)))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
+
 (ert-deftest md-mode-long-table-short-delimiters ()
   "Recognize short aligned separators in commands and Font Lock."
   (dolist (separator '("|-|-|" "|--|--|" "|:-:|--:|"))
@@ -3212,9 +3304,9 @@ buffer?\" conflict (a hard error in batch)."
   (with-temp-buffer
     (insert "A|B\nabc|def\n")
     (dotimes (_ 100) (insert "a|b\n"))
-    (let ((probe (symbol-function 'md-mode--table-separator-line-p))
+    (let ((probe (symbol-function 'md-mode--table-delimiter-width))
           (calls 0))
-      (cl-letf (((symbol-function 'md-mode--table-separator-line-p)
+      (cl-letf (((symbol-function 'md-mode--table-delimiter-width)
                  (lambda () (cl-incf calls) (funcall probe))))
         (goto-char (point-min))
         (while (not (eobp))

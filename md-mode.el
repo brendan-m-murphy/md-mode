@@ -1575,27 +1575,34 @@ When the region is active, use its lines as the callout body."
    (buffer-substring-no-properties
     (line-beginning-position) (line-end-position))))
 
-(defun md-mode--separator-cells-p (cells)
-  "Return non-nil when CELLS form a Markdown table separator."
-  (and cells
-       (cl-every (lambda (cell)
-                   (string-match-p
-                    (rx string-start (opt ":") (+ "-") (opt ":") string-end)
-                    cell))
-                 cells)))
+(defconst md-mode--table-delimiter-regexp
+  (rx line-start (* (any "-: \t")) "|" (* (any "-:| \t\r")) line-end)
+  "Match a possible table delimiter with at least one pipe.")
 
-(defun md-mode--table-separator-line-p ()
-  "Return non-nil when point is on a Markdown table separator."
-  (and (save-excursion
-         (beginning-of-line)
-         (looking-at-p (rx (+ (any "-:| \t\r")) line-end)))
-       (md-mode--separator-cells-p (md-mode--table-row-cells))))
+(defun md-mode--table-delimiter-width ()
+  "Return the column count if this delimiter matches the preceding header."
+  (save-excursion
+    (when-let* (((looking-at-p md-mode--table-delimiter-regexp))
+                ((not (looking-at-p md-mode--list-item-regexp)))
+                (cells (md-mode--table-row-cells))
+                ((md-render--table-separator-cells-p cells))
+                ((zerop (forward-line -1)))
+                ((not (looking-at-p md-mode--list-item-regexp))))
+      (if-let* ((header (md-mode--table-row-cells)))
+          (and (= (length cells) (length header)) (length cells))
+        ;; Plain text can head a single column.  Exclude block markers,
+        ;; indented code and empty lines before aligning the source.
+        (and (null (cdr cells))
+             (looking-at-p (rx (** 0 3 " ") (not (any " \t\r\n|#>`~<"))))
+             (not (looking-at-p (rx (* (any "-=*_ \t")) line-end)))
+             1)))))
 
 (defun md-mode--table-row-p ()
-  "Return non-nil when the current line has an unescaped pipe."
+  "Return non-nil for a possible pipe row outside a list marker."
   (save-excursion
     (beginning-of-line)
     (and (looking-at-p (rx (* (or (not (any "|\\\n")) (seq "\\" nonl))) "|"))
+         (not (looking-at-p md-mode--list-item-regexp))
          ;; Like `md-mode--split-table-row', discard a lone trimmed pipe.
          (not (looking-at-p (rx (* (any " \t\r")) "|" (* (any " \t\r"))
                                 line-end))))))
@@ -1627,40 +1634,21 @@ Stop searching backward at MISS, a line already known to be outside
 a table.  This avoids rescanning runs of pipe-containing prose."
   (save-excursion
     (beginning-of-line)
-    (let ((origin (point))
-          separator)
-      (cond
-       ((md-mode--table-separator-line-p)
-        (setq separator (point)))
-       ((save-excursion
-          (forward-line 1)
-          (when (md-mode--table-separator-line-p)
-            (setq separator (line-beginning-position)))))
-       (t
-        (let ((searching t))
-          (while (and searching
-                      (not (eql (point) miss))
-                      (md-mode--table-row-p))
-            (if (md-mode--table-separator-line-p)
-                (setq separator (point)
-                      searching nil)
-              (unless (= (forward-line -1) 0)
-                (setq searching nil)))))))
-      (when separator
-        (goto-char separator)
-        (let ((separator-cells (md-mode--table-row-cells)))
-          (when (= (forward-line -1) 0)
-            (let ((begin (point))
-                  (header-cells (md-mode--table-row-cells)))
-              (when (and (= (length header-cells)
-                            (length separator-cells))
-                         (not (md-mode--inside-fenced-block-p separator)))
-                (goto-char separator)
-                (forward-line 1)
-                (while (and (not (eobp)) (md-mode--table-row-p))
-                  (forward-line 1))
-                (when (and (>= origin begin) (< origin (point)))
-                  (list begin (point) (length separator-cells)))))))))))
+    (let ((limit (pos-bol 2))
+          columns)
+      ;; A body row full of dashes is data.  Find the first valid
+      ;; delimiter in source order, including the line after point.
+      (while (and (not (bobp)) (not (eql (point) miss))
+                  (md-mode--table-row-p))
+        (forward-line -1))
+      (while (and (not columns) (< (point) limit) (zerop (forward-line)))
+        (setq columns (md-mode--table-delimiter-width)))
+      (when (and columns (not (md-mode--inside-fenced-block-p (point))))
+        (let ((begin (pos-bol 0)))
+          (forward-line)
+          (while (and (not (eobp)) (md-mode--table-row-p))
+            (forward-line))
+          (list begin (point) columns))))))
 
 (defun md-mode--table-line-p ()
   "Return non-nil when point is in a Markdown table."
@@ -1668,19 +1656,23 @@ a table.  This avoids rescanning runs of pipe-containing prose."
 
 (defun md-mode--match-table-header (limit)
   "Find a Markdown table header before LIMIT."
-  (let (matched)
-    (while (and (not matched)
-                (re-search-forward md-mode--table-row-regexp limit t))
-      (let ((begin (match-beginning 0))
-            (end (match-end 0)))
-        ;; The bounds already exclude fenced blocks.
-        (when (save-excursion
-                (goto-char begin)
-                (let ((bounds (md-mode--table-bounds)))
-                  (and bounds (= begin (car bounds)))))
-          (set-match-data (list begin end))
-          (setq matched t))))
-    matched))
+  ;; Search for the delimiter so even a header without pipes is visible.
+  (let ((start (point))
+        (stop (save-excursion (goto-char limit) (pos-eol 2)))
+        header)
+    (save-excursion
+      (while (and (not header)
+                  (re-search-forward md-mode--table-delimiter-regexp stop t))
+        (let ((begin (pos-bol 0)))
+          (when (and (<= start begin) (< begin limit)
+                     (<= (pos-eol 0) limit)
+                     (eql begin (car (md-mode--table-bounds))))
+            (setq header begin)))))
+    (when header
+      (goto-char header)
+      (end-of-line)
+      (set-match-data (list header (point)))
+      t)))
 
 (defun md-mode--match-table-row (limit)
   "Find a Markdown table row before LIMIT."
@@ -2087,7 +2079,9 @@ Preserve rendered properties when Font Lock is disabled or restarted."
                (indent (progn
                          (string-match "\\`[ \t]*" line)
                          (match-string 0 line))))
-          (push (cons indent (md-mode--split-table-row line)) rows))
+          (push (cons indent (or (md-mode--split-table-row line)
+                                 (list (string-trim line))))
+                rows))
         (forward-line 1))
       (nreverse rows))))
 

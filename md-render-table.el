@@ -47,8 +47,14 @@
 (defconst md-render--table-row-regexp "[ \t]*|[^\n]+|[ \t]*$"
   "Regexp for a table row, matched at the start of a line.")
 
-(defconst md-render--table-separator-regexp "[ \t]*|[-:| \t]+|[ \t]*$"
-  "Regexp for a table separator row, matched at the start of a line.")
+(defun md-render--table-separator-cells-p (cells)
+  "Return non-nil when CELLS form a Markdown table separator."
+  (and cells
+       (cl-every (lambda (cell)
+                   (string-match-p
+                    (rx string-start (opt ":") (+ "-") (opt ":") string-end)
+                    cell))
+                 cells)))
 
 (defun md-render--table-row-at-p (pos)
   "Return non-nil when the line starting at POS is a table row."
@@ -223,15 +229,19 @@ parsing the displayed text or holding markers in the original buffer."
 Each row has `:cells', `:num' and `:separator'."
   (let ((inhibit-field-text-motion t)
         (rows nil)
-        (num 0))
+        (num 0)
+        found-separator)
     (save-excursion
       (goto-char (point-min))
       (while (and (not (eobp)) (looking-at-p md-render--table-row-regexp))
-        (push `((:cells . ,(md-render--table-row-cells (point) (pos-eol)))
-                (:num . ,num)
-                (:separator . ,(looking-at-p
-                                md-render--table-separator-regexp)))
-              rows)
+        (let* ((cells (md-render--table-row-cells (point) (pos-eol)))
+               (separator
+                (and rows (not found-separator)
+                     (= (length cells) (length (alist-get :cells (car rows))))
+                     (md-render--table-separator-cells-p cells))))
+          (when separator (setq found-separator t))
+          (push `((:cells . ,cells) (:num . ,num) (:separator . ,separator))
+                rows))
         (setq num (1+ num))
         (forward-line 1)))
     (nreverse rows)))
