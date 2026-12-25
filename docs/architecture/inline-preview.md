@@ -64,10 +64,10 @@ other native passes. The editable view still uses Font Lock.
 With `md-render-block-parser` set to `elisp`, `md-parse-block-document`
 caches one document per character tick and accessible region. The pass
 continues open containers, opens new ones and records each line. Its
-`:nodes` list holds paragraphs, headings, cells and fences in source
-order. The `:fences` index points at the same fence nodes. Each node
-stores its ordered `:parents` path and `:lines` of `(begin end padding)`
-slices. A quote uses the symbol `quote` and an item uses its width.
+`:nodes` list holds active paragraphs, headings, cells and fences in
+source order. Each node stores its ordered `:parents` path and `:lines`
+of `(begin end padding)` slices. A quote uses the symbol `quote`, a list
+item uses its width and a footnote uses its definition plist.
 
 For example, `1. > - *a` followed by `   >   b*` has the parent path
 `(3 quote 2)`. Its logical text is `*a\nb*`. A lazy continuation
@@ -75,6 +75,18 @@ can omit a marker while still contributing a line to the same paragraph.
 Closing a paragraph collects leading definitions into `:references`.
 The second pass can then resolve forward links with the first matching
 definition.
+
+The `:footnotes` list records every definition in source order. After
+collecting links, the block parser runs the inline scanner on prose
+containing `[^`. This keeps escapes, code and link targets out of the
+reference count. Each resolved definition records its number in order
+of first use and the source ranges of its references. The renderer
+displays numbered markers in place and looks up jump targets after
+layout, since a table or panel can move them.
+
+Unused and duplicate definitions contribute no prose to `:nodes`.
+The `:fences` and `:tables` indexes still cover the entire source so
+that editing and layout can protect blocks inside those definitions.
 
 The renderer uses the logical fence body for a panel or media backend
 and keeps the physical source for reconstruction. Source navigation

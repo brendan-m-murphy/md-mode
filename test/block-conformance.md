@@ -43,25 +43,35 @@ renderer matches all 229 on position and depth and finds none in the
 other 283. Its fence results remain exact in all 497 generated documents
 containing fences.
 
-### Opt-in paragraph results
+### Opt-in paragraphs and footnotes
 
-With seed 1 and 512 documents per generated family, the opt-in parser
-matches cmark-gfm on upstream prose grouping in 357 of 360 examples.
-It matches both grouping and formatting in 4,055 of 4,096 generated
-documents and grouping in all 20 Pandoc files.
+The opt-in parser matches cmark-gfm on prose grouping in all 360
+upstream examples and all 20 Pandoc files. The footnote changes closed
+the last three upstream gaps (`extensions:23`, `extensions:25` and
+`regression:25`). A definition can start immediately after the colon.
+The first matching definition supplies the body, and only referenced
+definitions contribute prose.
 
-All 304 examples from the block sections of the CommonMark spec match
-on prose grouping. The three remaining differences involve footnotes
-(`extensions:23`, `extensions:25` and `regression:25`). Both scanners
-now count the text after a long footnote label as prose. This fixes four
-upstream cases and loses one previous match at `extensions:25`. There,
-cmark-gfm drops a definition whose reference it cannot resolve. The old
-scanner skipped that text as indented code.
+The generated checks compare grouping and the inline styles of marked
+words. All previous misses were in the footnote family.
 
-The 41 generated differences all involve footnotes. A separate seed 42
-run matched both checks in 16,206 of 16,384 documents. All 1,964 fence
-and 892 table documents matched on positions and depth. The scanner
-tables below describe the default configuration.
+| Generated documents | Before | With footnotes |
+|---|---:|---:|
+| Seed 1, footnotes only | 471/512 | 512/512 |
+| Seed 1, all families | 4,055/4,096 | 4,096/4,096 |
+| Seed 42, footnotes only | 1,870/2,048 | 2,048/2,048 |
+| Seed 42, all families | 16,206/16,384 | 16,384/16,384 |
+
+A continuation needs four columns relative to the enclosing container,
+regardless of label width or indentation before the label. An empty
+physical line can keep a definition open. A line with only a quote
+marker or one to three spaces can end it. A wrapped paragraph also
+allows lazy continuation.
+
+All 1,964 fence and 892 table documents in the second run matched on
+positions and depth. These checks cover selected properties of the
+documents. They do not establish full tree or visual equivalence.
+The scanner tables below describe the default configuration.
 
 When a fence ends implicitly at the edge of a quote or list item,
 cmark-gfm can finalize it on the following line. The adapter caps its
@@ -157,6 +167,14 @@ default ranges from `md-parse-inline--blocks` or the logical prose in
 `md-parse-block-document` for the opt-in pass. It also checks that
 the Elisp scanner leaves the source untouched. A match requires every
 group in the document to agree in order and contents.
+
+For the opt-in parser, the suite separately compares the source lines
+of referenced definitions in first-use order with cmark-gfm’s tree
+order before sorting prose. This catches numbering errors even when
+both parsers find the same paragraphs. Focused cases include repeated
+references, notes pointing to other notes, nested fences and tables,
+and labels containing markup. The [preview tests](md-mode-tests.el)
+check navigation and exact source restoration in batch Emacs.
 
 ### Upstream examples
 

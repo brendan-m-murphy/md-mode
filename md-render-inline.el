@@ -291,6 +291,38 @@ with a leading `!', whose label may be empty."
                                      'mouse-face 'highlight 'md-render-url url)))))))
 
 (autoload 'md-parse-inline "md-parse-inline")
+(autoload 'md-parse-block-document "md-parse-block")
+
+(defun md-render--footnote-marker (note start end definition)
+  "Display NOTE at START through END and link it to its counterpart.
+With DEFINITION, return to the first reference when activated."
+  (let* ((number (plist-get note :number))
+         (target (if definition 'md-render-note-reference
+                   'md-render-note-definition))
+         (keymap (md-render--action-map
+                  (lambda ()
+                    (interactive)
+                    ;; Panels and grids can move either marker after styling.
+                    (when-let* ((pos (text-property-any
+                                      (point-min) (point-max) target number)))
+                      (push-mark)
+                      (goto-char pos))))))
+    (add-text-properties
+     start end
+     (list (if definition 'md-render-note-definition 'md-render-note-reference)
+           number 'display (format "[%d]" number)
+           'help-echo (concat "Footnote " (plist-get note :label))
+           'keymap keymap 'mouse-face 'highlight))
+    (add-face-text-property start end 'md-render-link)))
+
+(defun md-render--style-footnotes ()
+  "Number referenced footnotes in place without moving their source."
+  (dolist (note (plist-get (md-parse-block-document) :footnotes))
+    (when (plist-get note :number)
+      (md-render--footnote-marker
+       note (plist-get note :start) (plist-get note :end) t)
+      (pcase-dolist (`(,start . ,end) (plist-get note :uses))
+        (md-render--footnote-marker note start end nil)))))
 
 (defun md-render-elisp-inline ()
   "Style links and emphasis in the accessible source using Elisp."
@@ -298,7 +330,9 @@ with a leading `!', whose label may be empty."
     (with-silent-modifications
       (remove-text-properties (point-min) (point-max)
                               '(face nil font-lock-face nil keymap nil mouse-face nil))
-      (mapc #'md-render--style-span spans))))
+      (mapc #'md-render--style-span spans)
+      (when (eq md-render-block-parser 'elisp)
+        (md-render--style-footnotes)))))
 
 ;;;; Opening links
 

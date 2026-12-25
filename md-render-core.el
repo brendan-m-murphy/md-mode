@@ -164,7 +164,7 @@ Each callout kind tints this panel with its own accent color; see
 The default `regexp' uses the original detectors.  With `elisp', source
 and preview share fence nodes, and preview uses parsed tables.
 When `md-mode-inline-parser' is also `elisp', parse logical paragraphs
-without quote and list prefixes."
+without container prefixes and number footnote references in place."
   :type '(choice (const regexp) (const elisp))
   :group 'md-render)
 (make-variable-buffer-local 'md-render-block-parser)
@@ -230,6 +230,7 @@ its \"-mode\" suffix."
   '(face font-lock-face display wrap-prefix md-render-wrap-prefix
          md-render-line-context md-render-frozen md-render-table-source
          md-render-table-rows md-render-table-prefix
+         md-render-note-reference md-render-note-definition
          md-render-source rear-nonsticky)
   "Text properties that the renderer computes and never carries over.")
 

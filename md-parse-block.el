@@ -26,10 +26,15 @@
       (forward-char))
     (max 0 (- (current-column) target))))
 
+(defconst md-parse-block--footnote-marker
+  (rx "[^" (group (+ (not (any "] \t\r\n")))) "]:" (* (any " \t")))
+  "Match a footnote definition and capture its label.")
+
 (defun md-parse-block--continue (parents)
   "Consume the matching prefix of PARENTS and return remaining containers.
 Each quote needs a marker.  Each item needs its content indentation,
-except on blank lines.  Keep the unused columns of a split tab."
+except on blank lines.  Footnotes require four columns or a completely
+empty physical line.  Keep the unused columns of a split tab."
   (let ((extra 0) done)
     (while (and parents (not done))
       (let ((start (point)) (base (- (current-column) extra)))
@@ -40,6 +45,15 @@ except on blank lines.  Keep the unused columns of a split tab."
               (progn (forward-char)
                      (setq extra (md-parse-block--indent 1)))
             (setq done t)))
+         ((consp (car parents))
+          ;; A bare quote marker or a few spaces close a footnote even
+          ;; though they count as a blank line for a surrounding list.
+          (cond
+           ((and (bolp) (eolp)))
+           ((>= (- (current-column) base) 4)
+            (goto-char start)
+            (setq extra (md-parse-block--indent (- 4 extra))))
+           (t (setq done t))))
          ((or (eolp) (>= (- (current-column) base) (car parents)))
           (goto-char start)
           (setq extra (md-parse-block--indent (- (car parents) extra))))
@@ -88,6 +102,7 @@ Leave point at the first line outside the block."
              ;; A Setext underline needs all its container markers.
              (looking-at-p (rx (+ "=") (* blank) line-end))
              (not (or (eq (char-after) ?>)
+                      (looking-at-p md-parse-block--footnote-marker)
                       (md-parse-inline--html-block nil)
                       (md-parse-inline--interrupts-item-p)))))))
 
@@ -105,9 +120,16 @@ Return the new parents and residual indentation at the next token."
         (push 'quote added)
         (let ((extra (md-parse-block--indent 1)))
           (setq base (- (current-column) extra))))
+       ((looking-at md-parse-block--footnote-marker)
+        (push (list :label (match-string-no-properties 1)
+                    :start (point) :end (1+ (match-end 1))
+                    :number nil :uses nil)
+              added)
+        (goto-char (match-end 0))
+        (setq base (current-column)))
        ((and (or (looking-at-p "-$")
                  (not (looking-at-p md-parse-inline--heading-or-break)))
-             (setq item (md-parse-inline--item-indent paragraph)))
+             (setq item (md-parse-inline--item-indent paragraph t)))
         ;; An empty marker has one implicit column of padding.
         (when (and (eolp) (memq (char-before) '(?- ?+ ?* ?. ?\))))
           (cl-incf (cdr item)))
@@ -168,12 +190,42 @@ Return the new parents and residual indentation at the next token."
                  (= (length header) (length columns))
                  (list header columns))))))))
 
+(defun md-parse-block--resolve-notes (notes blocks references)
+  "Number NOTES in order of use in BLOCKS after collecting REFERENCES.
+Return the active blocks in source order.  Unused and duplicate notes
+remain in the source with their original markers."
+  (let ((index (make-hash-table :test #'equal))
+        (number 0))
+    (dolist (note notes)
+      (when-let* ((key (md-parse-inline--key (plist-get note :label)))
+                  ((not (gethash key index))))
+        (puthash key note index)))
+    (dolist (node blocks)
+      ;; Use the inline scanner to respect escapes, code, and link targets.
+      ;; Only scan leaves that can contain a reference.
+      (goto-char (plist-get node :start))
+      (when (and (not (eq (plist-get node :type) 'fence))
+                 (search-forward "[^" (plist-get node :end) t))
+        (pcase-dolist (`(,kind ,start ,_ ,_ ,end ,note)
+                       (md-parse-inline--node-spans node references index))
+          (when (eq kind 'footnote)
+            (unless (plist-get note :number)
+              (setf (plist-get note :number) (cl-incf number)))
+            (push (cons start end) (plist-get note :uses))))))
+    (dolist (note notes)
+      (setf (plist-get note :uses) (nreverse (plist-get note :uses))))
+    (cl-remove-if
+     (lambda (node)
+       (when-let* ((note (seq-find #'consp (reverse (plist-get node :parents)))))
+         (not (plist-get note :number))))
+     blocks)))
+
 (defun md-parse-block--scan ()
   "Collect paragraphs, headings, cells, fences and reference definitions."
   (goto-char (point-min))
   (let ((tab-width 4) (case-fold-search t)
         (references (make-hash-table :test #'equal))
-        parents paragraph html table tables blocks fences empty-item)
+        parents paragraph html table tables blocks fences notes empty-item)
     (cl-labels
      ((flush (&optional type)
         (when paragraph
@@ -208,6 +260,8 @@ Return the new parents and residual indentation at the next token."
              (setq indent offset)
              (when added
                (flush)
+               (dolist (parent added)
+                 (when (consp parent) (push parent notes)))
                (setq parents (append parents added)
                      empty-item (and (eolp) (numberp (car (last added))))
                      table nil))))
@@ -272,18 +326,26 @@ Return the new parents and residual indentation at the next token."
      (flush))
     (dolist (node tables)
       (setf (plist-get node :rows) (nreverse (plist-get node :rows))))
-    (list :nodes (nreverse blocks) :fences (nreverse fences)
-          :tables (nreverse tables) :references references)))
+    (setq blocks (nreverse blocks)
+          notes (nreverse notes))
+    (when notes
+      (setq blocks (md-parse-block--resolve-notes notes blocks references)))
+    (list :nodes blocks :fences (nreverse fences) :tables (nreverse tables)
+          :footnotes notes :references references)))
 
 (defun md-parse-block-document ()
   "Return the cached Markdown document for the accessible region.
-Treat the result as read-only.  The :nodes list holds paragraphs, headings,
-cells and fences in source order.  The :fences index shares the same nodes.
-The :tables index groups cells by table and row for layout.
+Treat the result as read-only.  The :nodes list holds active paragraphs,
+headings, cells and fences in source order.  Unused footnote definitions
+remain in the buffer.  The :fences and :tables indexes cover the source
+for editing and layout, including blocks in unused definitions.
+The :footnotes list records each definition in source order.  Its :start
+and :end bound the bracketed label, :number is assigned by first use
+or nil, and :uses lists (BEGIN . END) reference ranges in source order.
 The :references table contains the first definition of each normalized key.
 Each leaf records :type, :start, :end, :parents and logical :lines.
-Parents are quote symbols or item widths, outermost first.  Each line
-is a (BEGIN END PADDING) source slice with an exclusive end position."
+Parents are quote symbols, item widths or footnote plists, outermost first.
+Each line is a (BEGIN END PADDING) slice with an exclusive end position."
   (let ((key (list (buffer-chars-modified-tick) (point-min) (point-max))))
     (unless (equal key (car md-parse-block--cache))
       (setq md-parse-block--cache

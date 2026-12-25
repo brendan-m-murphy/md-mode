@@ -1035,7 +1035,8 @@
   (dolist (parser '(regexp elisp))
     (dolist (marker '("[^10]: " "[^100]: " "[^note]: " "[^n]:    " "[^n]:\t"))
       (with-temp-buffer
-        (insert marker "see *this* and [that](/u)\n\n    *continued*\n\n"
+        (insert "See " (substring marker 0 (string-search ":" marker)) ".\n\n"
+                marker "see *this* and [that](/u)\n\n    *continued*\n\n"
                 "        *code*\n\n-     *also code*\n")
         (let ((spans (seq-sort-by #'cadr #'< (md-parse-inline parser))))
           (should (equal (mapcar #'car spans) '(em link em)))
@@ -1055,6 +1056,120 @@
           (should (equal source (md-render-reconstruct (point-min) (point-max))))
           (md-mode-show-source)
           (should (equal source (buffer-string))))))))
+
+(ert-deftest md-mode-footnote-continuation ()
+  "Distinguish empty lines, container padding and lazily wrapped text."
+  (dolist (prefix '("> " "  " ""))
+    (with-temp-buffer
+      (insert (pcase prefix ("> " "> ") ("  " "- ") (_ ""))
+              "see[^n]\n" prefix "[^n]:*first\n" prefix "next*\n"
+              prefix "\n" prefix "    **second**\n")
+      (let ((spans (md-parse-inline 'elisp)))
+        (should (assq 'em spans))
+        (should (eq (not (assq 'strong spans)) (not (string-empty-p prefix)))))))
+  (with-temp-buffer
+    (insert "See[^n]\n\n  [^n]:\n\n    *visible*\n\n        *code*\n")
+    (pcase-let ((`((em ,_ ,left ,right ,_)) (md-parse-inline 'elisp)))
+      (should (equal "visible" (buffer-substring left right))))))
+
+(ert-deftest md-mode-footnote-reference-contexts ()
+  "Recognize real references and ignore protected text or regular links."
+  (with-temp-buffer
+    (insert "`[^code]` \\[^escaped] [^link](/url) [^ref][r] [^missing]\n"
+            "![^b] and [^A], again[^B].\n\n"
+            "~~~\n[^fenced]\n~~~\n\n"
+            "[r]: /other\n\n[^a]: *first*\n[^B]:second\n[^b]: duplicate\n"
+            "[^code]: code\n[^escaped]: escaped\n[^link]: link\n"
+            "[^ref]: ref\n[^fenced]: fenced\n[^unused]: *draft*\n")
+    (let* ((document (md-parse-block-document))
+           (notes (plist-get document :footnotes))
+           (spans (md-parse-inline 'elisp)))
+      (should (equal (mapcar (lambda (note) (plist-get note :number)) notes)
+                     '(2 1 nil nil nil nil nil nil nil)))
+      (should (= 2 (length (plist-get (cadr notes) :uses))))
+      (should (equal (mapcar #'car spans) '(link link em)))
+      (should (equal (mapcar (lambda (span) (nth 5 span)) spans)
+                     '("/url" "/other" nil)))
+      (should (equal (buffer-substring (nth 2 (car (last spans)))
+                                       (nth 3 (car (last spans))))
+                     "first"))))
+  (with-temp-buffer
+    (insert "[^two words]\n\n[^two words]: /url\n")
+    (should (equal (nth 5 (car (md-parse-inline 'elisp))) "/url"))))
+
+(ert-deftest md-mode-footnote-preview-navigation ()
+  "Follow numbered references across a rewritten grid and restore source."
+  (let ((source (concat "> Read\n> this[^long] then[^a], again[^long].\n\n"
+                        "A|B\n-|-\ncell[^long]|value\n\n"
+                        "[^a]: second\n[^long]: **first**\n[^unused]: draft\n")))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+      (md-mode-render)
+      (let ((ref (text-property-any (point-min) (point-max)
+                                    'md-render-note-reference 1))
+            (def (text-property-any (point-min) (point-max)
+                                    'md-render-note-definition 1)))
+        (should (equal "[1]" (get-text-property ref 'display)))
+        (should (equal "[1]" (get-text-property def 'display)))
+        (should (md-mode-tests--has-face-p "first" 'md-render-bold))
+        (goto-char ref)
+        (call-interactively (key-binding (kbd "RET")))
+        (should (= (point) def))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (= (point) ref))
+        (search-forward "cell")
+        (should (looking-at-p (rx "[1]")))
+        (should (equal 1 (get-text-property (point) 'md-render-note-reference)))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (= (point) def))
+        (search-forward "[^unused]")
+        (should-not (get-text-property (1- (point)) 'display)))
+      (should (equal source (md-render-reconstruct (point-min) (point-max))))
+      (md-mode-show-source)
+      (should (equal source (buffer-string)))
+      (should-not (text-property-any (point-min) (point-max)
+                                     'md-render-note-reference 1)))))
+
+(ert-deftest md-mode-footnote-fence-navigation ()
+  "Keep a marker on the opening fence separate from the copy button."
+  (let ((source "Use[^n].
+
+[^n]: ~~~
+    hello
+    ~~~
+"))
+    (with-temp-buffer
+      (insert source)
+      (md-mode)
+      (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+      (md-mode-render)
+      (goto-char (text-property-any (point-min) (point-max)
+                                    'md-render-note-reference 1))
+      (call-interactively (key-binding (kbd "RET")))
+      (should (equal 1 (get-text-property (point) 'md-render-note-definition)))
+      (call-interactively (key-binding (kbd "RET")))
+      (should (equal 1 (get-text-property (point) 'md-render-note-reference)))
+      (search-forward "hello")
+      (should (equal "hello" (md-render-source-block-at-point (1- (point)))))
+      (should (equal source (md-render-reconstruct (point-min) (point-max))))
+      (md-mode-show-source)
+      (should (equal source (buffer-string))))))
+
+(ert-deftest md-mode-footnote-cache ()
+  "Resolve notes again when a reference changes or becomes inaccessible."
+  (with-temp-buffer
+    (insert "x[^n]\n\n[^n]: *body*\n")
+    (should (md-parse-inline 'elisp))
+    (save-restriction
+      (narrow-to-region 8 (point-max))
+      (should-not (md-parse-inline 'elisp)))
+    (should (md-parse-inline 'elisp))
+    (goto-char 4)
+    (delete-char 1)
+    (insert "x")
+    (should-not (md-parse-inline 'elisp))))
 
 (ert-deftest md-mode-paragraph-cache-and-restriction ()
   "Invalidate logical text on source edits and restriction changes."

@@ -366,8 +366,18 @@ Other rows carry the `:face' used for both cells and padding."
       (while (< pos (length text))
         (let ((next (next-single-property-change
                      pos 'display text (length text))))
-          (unless (equal "" (get-text-property pos 'display text))
-            (push (substring text pos next) parts))
+          (let ((display (get-text-property pos 'display text)))
+            (cond
+             ((and (stringp display)
+                   (get-text-property pos 'md-render-note-reference text))
+              ;; Measure the visible number, retaining the jump target.
+              (let ((marker (copy-sequence display)))
+                (set-text-properties 0 (length marker)
+                                     (text-properties-at pos text) marker)
+                (remove-text-properties 0 (length marker) '(display nil) marker)
+                (push marker parts)))
+             ((not (equal "" display))
+              (push (substring text pos next) parts))))
           (setq pos next)))
       (replace-regexp-in-string (rx "\\|") (lambda (match) (substring match 1))
                                 (apply #'concat (nreverse parts)) t t))))
