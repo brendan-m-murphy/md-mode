@@ -7,9 +7,9 @@ were harder. In 4,096 generated documents, **64.5%** matched on grouping
 and **71.8%** matched on the formatting of marked words.
 
 These are results for [the default scanner](../md-parse-inline.el).
-It returns ranges of prose for inline parsing. It has no block tree, so
-this suite cannot say whether headings have the right level, whether a
-list is tight or loose, or whether containers have the right parents.
+It returns ranges of prose for inline parsing. The suite separately checks
+heading levels and selected block positions with the opt-in parser. It
+does not check list tightness or every parent relationship.
 The [Pandoc comparison](inline-conformance.md) measures a different set
 of inline behaviors.
 
@@ -42,6 +42,35 @@ position in each of the 229 documents containing tables. The opt-in
 renderer matches all 229 on position and depth and finds none in the
 other 283. Its fence results remain exact in all 497 generated documents
 containing fences.
+
+### Opt-in headings and horizontal rules
+
+In the 512 generated heading documents, **both native previews match
+all 512**, up from 339 at `4ff7556`. The test renders each document,
+checks the heading face on every marked word and counts displayed
+rules. It also checks exact source reconstruction and switching back
+to the editable view. The previous renderer differed on heading levels
+or membership in 96 documents and on rule counts in 80, with three
+documents in both groups.
+
+The suite also compares parsed blocks with cmark-gfm before rendering.
+All the following counts match. These are individual blocks, so a
+document with two headings contributes two to the heading count.
+
+| Corpus | Headings | Thematic breaks |
+|---|---:|---:|
+| Upstream | 61 | 33 |
+| Generated, seed 1 | 123 | 86 |
+| Issue examples and control | 2 | 0 |
+| Pandoc manual and 19 guides | 775 | 27 |
+
+The comparison checks type, nesting depth, starting line and byte
+column. For headings it also checks the level and Markdown title,
+ignoring trailing whitespace. cmark-gfm sometimes ends an underlined
+heading or rule on the next line. It can also trim the end column of a
+hash heading with closing hashes. The comparison omits end coordinates
+for these two types. Focused preview tests check which markers disappear
+and whether links, code spans and container prefixes survive.
 
 ### Opt-in paragraphs and footnotes
 
@@ -260,6 +289,8 @@ sh test/run-block-conformance.sh --eval "(setq-default md-render-block-parser 'e
   --eval "(md-block-conformance-show 'review 1)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'pandoc 8)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'tables 7)"
+sh test/run-block-conformance.sh --eval "(setq-default md-render-block-parser 'elisp)" \
+  --eval "(md-block-conformance-show 'headings 8)"
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'spec 211)"
 sh test/run-block-conformance.sh --eval '(md-block-conformance-report 42 2048)'
 sh test/run-block-conformance.sh --eval "(md-block-conformance-show 'quotes 5 42)"
@@ -272,8 +303,10 @@ It then checks every opt-in fence and table span and depth against the live
 reference and reports any regressions from the default. A separate
 [opt-in baseline](block-elisp-baseline.txt) tracks per-case gains beyond
 the default and catches regressions that aggregate totals hide. Both inline
-previews must reconstruct all 512 generated fence inputs and all 512
-generated table inputs exactly.
+previews must reconstruct all 512 generated inputs in each of the fence,
+table and heading families exactly. The heading, rule and footnote checks
+compare directly with the reference and fail on any mismatch. The
+two baseline columns below keep their original meanings.
 
 Each [baseline](block-baseline.txt) row starts with the family and
 first example number. Each character in a column represents one case.

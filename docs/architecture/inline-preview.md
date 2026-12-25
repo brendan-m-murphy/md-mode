@@ -20,6 +20,7 @@ flowchart TD
     Blocks -->|Paragraph slices and definitions| Parser
     Blocks -->|Fence index| Fences["md-parse-block-fences"]
     Fences -->|Code bodies and source bounds| Native
+    Blocks -->|Heading titles, levels and rules| Native
     Blocks -->|Table index| Rows["md-parse-block-tables"]
     Rows -->|Rows and cell bounds| Native
     Render --> Choice{"Inline parser"}
@@ -51,11 +52,11 @@ other native passes. The editable view still uses Font Lock.
 | Module | Responsibility |
 | --- | --- |
 | [md-mode.el](../../md-mode.el) | Choose the preview per buffer, switch views and attach table widgets. |
-| [md-parse-block.el](../../md-parse-block.el) | Track ordered containers and collect prose, reference definitions, tables and fences with source positions. |
+| [md-parse-block.el](../../md-parse-block.el) | Track ordered containers and collect prose, headings, rules, definitions, tables and fences with source positions. |
 | [md-parse-inline.el](../../md-parse-inline.el) | Resolve links and emphasis, map logical spans to source positions and retain the default scanner. |
 | [md-parse-entities.el](../../md-parse-entities.el) | Supply named HTML references on demand for link destinations. |
 | [md-render-pandoc.el](../../md-render-pandoc.el) | Run the optional Pandoc reader and convert HTML source positions to buffer positions. |
-| [md-render-inline.el](../../md-render-inline.el) | Apply faces, hide delimiters and make links clickable. Also own the original regexp passes. |
+| [md-render-inline.el](../../md-render-inline.el) | Style heading titles and inline spans, hide delimiters and make links clickable. Also own the original regexp passes. |
 | [md-render-core.el](../../md-render-core.el) and [md-render.el](../../md-render.el) | Identify protected ranges, coordinate passes and reconstruct Markdown. |
 | [Blocks](../../md-render-block.el), [tables](../../md-render-table.el) and [media](../../md-render-media.el) | Present block content, lay out tables with TextUI and render images, math and diagrams. |
 
@@ -64,10 +65,11 @@ other native passes. The editable view still uses Font Lock.
 With `md-render-block-parser` set to `elisp`, `md-parse-block-document`
 caches one document per character tick and accessible region. The pass
 continues open containers, opens new ones and records each line. Its
-`:nodes` list holds active paragraphs, headings, cells and fences in
-source order. Each node stores its ordered `:parents` path and `:lines`
-of `(begin end padding)` slices. A quote uses the symbol `quote`, a list
-item uses its width and a footnote uses its definition plist.
+`:nodes` list holds active paragraphs, headings, thematic breaks, cells
+and fences in source order. Each node stores its ordered `:parents` path.
+Nodes with content have `:lines` of `(begin end padding)` slices. A quote
+uses the symbol `quote`, a list item uses its width and a footnote uses
+its definition plist.
 
 For example, `1. > - *a` followed by `   >   b*` has the parent path
 `(3 quote 2)`. Its logical text is `*a\nb*`. A lazy continuation
@@ -75,6 +77,18 @@ can omit a marker while still contributing a line to the same paragraph.
 Closing a paragraph collects leading definitions into `:references`.
 The second pass can then resolve forward links with the first matching
 definition.
+
+A heading records its level and full block bounds separately from its
+title slices. An ATX title excludes the opening hashes and any closing
+hashes separated by whitespace. A Setext title can span several lines.
+The parser removes leading link definitions before assigning an underline
+to a title. A thematic break has no inline content.
+
+The renderer protects rules before regexp emphasis can consume a pair
+of stars. It tracks heading bounds with markers while inline replacements
+change the buffer. Each title slice gets the heading face, leaving quote
+and list prefixes alone. The first character carries `md-render-heading`
+with the level and title for preview navigation and the table of contents.
 
 The `:footnotes` list records every definition in source order. The
 scan also records definitions in closing order, so a nested definition

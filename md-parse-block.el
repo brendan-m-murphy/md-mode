@@ -99,8 +99,9 @@ Leave point at the first line outside the block."
     (skip-chars-forward " \t")
     (and (not (eolp))
          (or (>= (- (current-column) base) 4)
-             ;; A Setext underline needs all its container markers.
-             (looking-at-p (rx (+ "=") (* blank) line-end))
+             ;; An underline missing its container prefix can be lazy
+             ;; prose.  A lone dash starts a list, three start a rule.
+             (looking-at-p (rx (or (+ "=") "--") (* blank) line-end))
              (not (or (eq (char-after) ?>)
                       (looking-at-p md-parse-block--footnote-marker)
                       (md-parse-inline--html-block nil)
@@ -127,8 +128,7 @@ Return the new parents and residual indentation at the next token."
               added)
         (goto-char (match-end 0))
         (setq base (current-column)))
-       ((and (or (looking-at-p "-$")
-                 (not (looking-at-p md-parse-inline--heading-or-break)))
+       ((and (not (looking-at-p md-parse-inline--atx-or-break))
              (setq item (md-parse-inline--item-indent paragraph t)))
         ;; An empty marker has one implicit column of padding.
         (when (and (eolp) (memq (char-before) '(?- ?+ ?* ?. ?\))))
@@ -156,6 +156,26 @@ Return the new parents and residual indentation at the next token."
   "Build a leaf of TYPE under PARENTS, spanning the source of LINES."
   (list :type type :parents parents :lines lines
         :start (caar lines) :end (cadar (last lines))))
+
+(defun md-parse-block--atx (parents)
+  "Read an ATX heading under PARENTS with point on the opening hashes."
+  (save-excursion
+    (let* ((open (point))
+           (level (skip-chars-forward "#"))
+           (end (pos-eol))
+           (start (progn (skip-chars-forward " \t") (point))))
+      (goto-char end)
+      (skip-chars-backward " \t" start)
+      ;; A closing hash run needs a separating space or tab.  Scan once
+      ;; from the end so long runs of literal hashes stay linear.
+      (let ((right (point)))
+        (skip-chars-backward "#" start)
+        (if (and (< (point) right) (memq (char-before) '(?\s ?\t)))
+            (skip-chars-backward " \t" start)
+          (goto-char right)))
+      (append (md-parse-block--leaf 'heading parents
+                                    (list (list start (point) 0)))
+              (list :level level :block-start open :block-end end)))))
 
 (defun md-parse-block--row ()
   "Split the current line at unescaped pipes, retaining empty cells."
@@ -224,8 +244,18 @@ remain in the source with their original markers."
          (not (plist-get note :number))))
      blocks)))
 
+(defun md-parse-block--task-marker-p ()
+  "Check for a checkbox immediately after the line's first list marker.
+Like cmark-gfm, leave a checkbox after a quote or second marker literal."
+  (and (looking-at-p (rx "[" (any " xX") "]" blank))
+       (let ((box (point)))
+         (save-excursion
+           (beginning-of-line)
+           (skip-chars-forward " \t")
+           (and (md-parse-inline--item-indent nil t) (= (point) box))))))
+
 (defun md-parse-block--scan ()
-  "Collect paragraphs, headings, cells, fences and reference definitions."
+  "Collect prose, headings, rules, tables, fences and definitions."
   (goto-char (point-min))
   (let ((tab-width 4) (case-fold-search t)
         (references (make-hash-table :test #'equal))
@@ -236,14 +266,24 @@ remain in the source with their original markers."
         (when notes
           (dolist (parent (reverse containers))
             (when (consp parent) (push parent closed)))))
-      (flush (&optional type)
+      (flush (&optional level)
         (when paragraph
-          (let ((lines (md-parse-block--definitions
-                        (nreverse paragraph) references)))
-            (when lines
-              (push (md-parse-block--leaf (or type 'paragraph) parents lines)
-                    blocks)))
-          (setq paragraph nil)))
+          (let* ((raw (nreverse paragraph))
+                 (lines (md-parse-block--definitions raw references)))
+            (setq paragraph nil)
+            (cond
+             ((and level lines)
+              (push (append (md-parse-block--leaf 'heading parents lines)
+                            (list :level level :block-start (caar raw)
+                                  :underline (point) :block-end (pos-eol)))
+                    blocks))
+             (lines
+              (push (md-parse-block--leaf 'paragraph parents lines) blocks))
+             ;; A paragraph made up of definitions has no title yet.
+             ;; Keep its source start and take the underline as text.
+             (level
+              (setq paragraph (cons (list (point) (pos-eol) 0)
+                                    (nreverse raw))))))))
       (cells (row)
         (dolist (range row)
           (push (md-parse-block--leaf
@@ -278,8 +318,7 @@ remain in the source with their original markers."
          (when (and table
                     (or (eolp) (>= indent 4)
                         (looking-at-p (rx "|" (* blank) line-end))
-                        (and (not (eq (char-after) ?=))
-                             (looking-at-p md-parse-inline--heading-or-break))))
+                        (looking-at-p md-parse-inline--atx-or-break)))
            (setq table nil))
          (cond
           ((and (not html) (< indent 4)
@@ -319,19 +358,23 @@ remain in the source with their original markers."
                (cells row)))
             ((and paragraph (not lazy) (< indent 4)
                   (looking-at-p (rx (or (+ "=") (+ "-")) (* blank) line-end)))
-             (flush 'heading))
-            ((and (< indent 4) (not (eq (char-after) ?=))
-                  (looking-at-p md-parse-inline--heading-or-break))
+             (flush (if (eq (char-after) ?=) 1 2)))
+            ((and (< indent 4) (looking-at-p md-parse-inline--atx-or-break))
              (flush)
-             (when (eq (char-after) ?#)
-               (push (md-parse-block--leaf
-                      'heading parents (list (list (point) (pos-eol) 0)))
-                     blocks)))
+             (push (if (eq (char-after) ?#)
+                       (md-parse-block--atx parents)
+                     (list :type 'thematic-break :parents parents
+                           :start (point) :end (pos-eol)))
+                   blocks))
             (t
              (when (and (not paragraph) (integerp (car (last parents)))
-                        (looking-at (rx "[" (any " xX") "]" blank)))
-               (goto-char (match-end 0)))
-             (push (list (point) (pos-eol) 0) paragraph)))
+                        (md-parse-block--task-marker-p))
+               (forward-char 3)
+               (skip-chars-forward " \t"))
+             ;; An empty task cannot accept a lazy paragraph continuation.
+             (if (eolp)
+                 (setq empty-item t)
+               (push (list (point) (pos-eol) 0) paragraph))))
            (forward-line)))))
      (flush)
      (close-notes parents))
@@ -352,14 +395,18 @@ remain in the source with their original markers."
 (defun md-parse-block-document ()
   "Return the cached Markdown document for the accessible region.
 Treat the result as read-only.  The :nodes list holds active paragraphs,
-headings, cells and fences in source order.  Unused footnote definitions
-remain in the buffer.  The :fences and :tables indexes cover the source
-for editing and layout, including blocks in unused definitions.
+headings, thematic breaks, cells and fences in source order.
+Unused footnote definitions remain in the buffer.  The :fences and
+:tables indexes cover the source for editing and layout, including
+blocks in unused definitions.
 The :footnotes list records each definition in source order.  Its :start
 and :end bound the bracketed label, :number is assigned by first use
 or nil, and :uses lists (BEGIN . END) reference ranges in source order.
 The :references table contains the first definition of each normalized key.
 Each leaf records :type, :start, :end, :parents and logical :lines.
+Heading slices cover the title.  The :level is 1 through 6, :block-start
+and :block-end bound the original block, and :underline identifies a
+Setext marker.  Thematic breaks have no inline content.
 Parents are quote symbols, item widths or footnote plists, outermost first.
 Each line is a (BEGIN END PADDING) slice with an exclusive end position."
   (let ((doc (md-parse-block--structure)))

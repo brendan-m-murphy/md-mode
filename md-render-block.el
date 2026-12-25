@@ -35,11 +35,19 @@
 
 ;;;; Dividers
 
+(defun md-render--draw-divider (start end &optional quoted)
+  "Display the thematic break from START to END as a rule.
+When QUOTED, use the source newline alone to keep the quote bar continuous."
+  (let ((rule (concat (propertize (make-string 12 ?\s) 'face '(:underline t))
+                      (unless quoted "\n"))))
+    (add-text-properties
+     start end
+     `(display ,rule md-render-frozen t
+               rear-nonsticky (display md-render-frozen)))))
+
 (defun md-render--style-dividers (avoid-ranges)
   "Draw thematic breaks outside AVOID-RANGES as a rule."
-  (let ((case-fold-search nil)
-        (rule (concat (propertize (make-string 12 ?\s) 'face '(:underline t))
-                      "\n")))
+  (let ((case-fold-search nil))
     (goto-char (point-min))
     (while (re-search-forward
             "^[ \t]*\\(?:\\*\\{3,\\}\\|-\\{3,\\}\\|_\\{3,\\}\\)[ \t]*$" nil t)
@@ -47,11 +55,7 @@
             (end (match-end 0)))
         (unless (or (= start end)
                     (md-render-in-avoid-range-p start end avoid-ranges))
-          (add-text-properties
-           start end
-           `(display ,rule
-                     md-render-frozen t
-                     rear-nonsticky (display md-render-frozen))))
+          (md-render--draw-divider start end))
         (unless (eobp)
           (forward-char 1))))))
 
@@ -194,7 +198,8 @@ so quotes and panels share one left edge."
             (goto-char start)
             (while (search-forward ">" prefix-end t)
               (put-text-property (1- (point)) (point) 'display bar)))
-          (add-face-text-property start (1- end) 'md-render-blockquote)
+          (add-face-text-property start (1- end) 'md-render-blockquote
+                                  (eq md-render-block-parser 'elisp))
           (add-text-properties
            start end
            `(md-render-frozen t

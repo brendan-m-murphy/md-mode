@@ -43,7 +43,8 @@ static struct header table_header(cmark_node *table, const char *input) {
 
 // Each document is a series of NUL-terminated triples followed by an
 // empty kind. Block records carry kind, depth (top level is zero),
-// inclusive source coordinates and raw Markdown for prose leaves.
+// inclusive source coordinates, heading level for headings only,
+// and raw Markdown for prose leaves.
 static void emit(cmark_node *node, const char *input, struct header *header) {
     const char *kind = cmark_node_get_type_string(node);
     cmark_node_type type = cmark_node_get_type(node);
@@ -105,8 +106,11 @@ static void emit(cmark_node *node, const char *input, struct header *header) {
             column += header->shift;
             last += header->shift;
         }
-        printf("block%c%s %d %d %d %d %d%c%s%c", 0, kind, depth, line,
-               column, end, last, 0, content, 0);
+        printf("block%c%s %d %d %d %d %d", 0, kind, depth, line,
+               column, end, last);
+        if (type == CMARK_NODE_HEADING)
+            printf(" %d", cmark_node_get_heading_level(node));
+        printf("%c%s%c", 0, content, 0);
     } else if (type == CMARK_NODE_TEXT) {
         const char *text = cmark_node_get_literal(node);
         for (node = cmark_node_parent(node); node; node = cmark_node_parent(node)) {

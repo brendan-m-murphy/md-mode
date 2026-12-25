@@ -551,15 +551,17 @@ ignored."
 
 (defun md-mode--rendered-heading-positions ()
   "Return buffer positions of headings in a rendered view."
-  (let (positions)
+  (let* ((parsed (eq md-render-block-parser 'elisp))
+         (property (if parsed 'md-render-heading 'md-render-source))
+         positions)
     (save-excursion
       (goto-char (point-min))
-      (while-let ((match (text-property-search-forward
-                          'md-render-source)))
-        (let ((source (prop-match-value match)))
-          (when (and (stringp source)
-                     (string-match md-mode--heading-regexp source)
-                     (= (match-beginning 0) 0))
+      (while-let ((match (text-property-search-forward property)))
+        (let ((value (prop-match-value match)))
+          (when (or parsed
+                    (and (stringp value)
+                         (string-match md-mode--heading-regexp value)
+                         (= (match-beginning 0) 0)))
             (push (prop-match-beginning match) positions)))))
     (nreverse positions)))
 
@@ -1015,17 +1017,18 @@ ignored."
       (goto-char (point-min))
       (if md-mode--rendered-p
           (dolist (position (md-mode--rendered-heading-positions))
-            (let ((source (get-text-property position 'md-render-source)))
-              (when (and (stringp source)
-                         (string-match md-mode--heading-regexp source)
-                         (= (match-beginning 0) 0))
-                (push (list
-                       :title (string-trim
-                               (substring source (match-end 0)))
-                       :level (length (match-string 1 source))
-                       :marker (copy-marker
-                                position))
-                      entries))))
+            (if-let* ((heading (get-text-property position 'md-render-heading)))
+                (push (list :title (plist-get heading :title)
+                            :level (plist-get heading :level)
+                            :marker (copy-marker position))
+                      entries)
+              (let ((source (get-text-property position 'md-render-source)))
+                (when (string-match md-mode--heading-regexp source)
+                  (push (list :title (string-trim
+                                      (substring source (match-end 0)))
+                              :level (length (match-string 1 source))
+                              :marker (copy-marker position))
+                        entries)))))
         (while (md-mode--outline-search)
           (let* ((level (length (match-string 1)))
                  (title (string-trim

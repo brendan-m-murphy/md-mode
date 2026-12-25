@@ -208,7 +208,7 @@ The renderer includes leading indentation and, for fences, a newline."
             (- (position-bytes (point)) (position-bytes (pos-bol)))))))
 
 (defun md-block-conformance--renderer ()
-  "Collect fences and tables with the preview's own block detectors."
+  "Collect the blocks used for preview layout and formatting."
   (let* ((blocks (md-render--source-blocks))
          (ranges (md-render--block-ranges blocks))
          (tables (md-render--find-tables (md-render-sort-ranges ranges))))
@@ -222,7 +222,23 @@ The renderer includes leading indentation and, for fences, a newline."
                      collect (md-block-conformance--span
                               "table" (plist-get table :start)
                               (plist-get table :end)
-                              (plist-get table :parents))))))
+                              (plist-get table :parents)))
+            (when (eq md-render-block-parser 'elisp)
+              (cl-loop for node in (plist-get (md-parse-block-document) :nodes)
+                       for type = (plist-get node :type)
+                       for start = (plist-get node :start)
+                       for parents = (plist-get node :parents)
+                       when (eq type 'heading)
+                       collect (append
+                                (md-block-conformance--span
+                                 "heading" (plist-get node :block-start)
+                                 (plist-get node :block-end) parents)
+                                (list (plist-get node :level)
+                                      (md-parse-block-body node)))
+                       when (eq type 'thematic-break)
+                       collect (md-block-conformance--span
+                                "thematic_break" start (plist-get node :end)
+                                parents))))))
 
 (defun md-block-conformance--note-lines ()
   "Return referenced definition line numbers in order of first use."
@@ -272,7 +288,8 @@ The renderer includes leading indentation and, for fences, a newline."
 ;; Both results are (GROUPS STYLES BLOCKS LEAVES FOOTNOTE-LINES).
 ;; Only the reference includes LEAVES.  BLOCKS are records with a type,
 ;; depth, start line and column, and end line and column.  Renderer
-;; records cover fences and tables, with parents in the opt-in parser.
+;; records include headings and rules in the opt-in parser.  Heading
+;; records also carry the level and unrendered title.
 (defun md-block-conformance--expected (probes)
   "Read a document from the adapter and project text and optional PROBES."
   (let (leaves styles blocks)
@@ -284,6 +301,8 @@ The renderer includes leading indentation and, for fences, a newline."
                     (pcase-let* ((`(,name . ,coords) (split-string value))
                                  (span (cons name (mapcar #'string-to-number
                                                           coords))))
+                      (when (equal name "heading")
+                        (setq span (append span (list text))))
                       (push span blocks)
                       (when (member name '("paragraph" "heading" "table_cell"))
                         (push (list (nth 2 span) name text) leaves)))
@@ -338,10 +357,21 @@ The renderer includes leading indentation and, for fences, a newline."
           (t ?X))))
 
 (defun md-block-conformance--spans (result kind)
-  "Return the block spans of KIND in RESULT in source order."
-  (cl-stable-sort (cl-loop for span in (nth 2 result)
-                           when (equal kind (car span)) collect span)
-                  #'< :key #'caddr))
+  "Return the block spans of KIND in RESULT in source order.
+Compare starts and depths for headings and rules.  cmark-gfm sometimes
+ends these on the following line.  Also check heading levels and titles
+without trailing whitespace."
+  (cl-stable-sort
+   (cl-loop for span in (nth 2 result)
+            when (equal kind (car span))
+            collect (pcase kind
+                      ("heading"
+                       (append (cl-subseq span 0 4)
+                               (list (nth 6 span)
+                                     (string-trim-right (nth 7 span)))))
+                      ("thematic_break" (cl-subseq span 0 4))
+                      (_ span)))
+   #'< :key #'caddr))
 
 (defun md-block-conformance--view-result (expected actual)
   "Compare positions in EXPECTED and ACTUAL before checking depth.
@@ -441,9 +471,9 @@ Return the per-case scores without updating the checked-in baseline."
              (princ (format "cmark-gfm %s: %S\nmd-mode %s: %S\n"
                             kind (md-block-conformance--spans expected kind)
                             kind (md-block-conformance--spans actual kind))))
-         (princ (format "cmark-gfm blocks (kind depth L C L C): %S\n"
+         (princ (format "cmark-gfm blocks (kind depth L C L C [level title]): %S\n"
                         (nth 2 expected)))
-         (princ (format "md-mode fences and tables: %S\n" (nth 2 actual)))
+         (princ (format "md-mode blocks: %S\n" (nth 2 actual)))
          (let ((print-escape-newlines t))
            (princ (format "cmark-gfm leaves (line, kind, text): %S\n"
                           (nth 3 expected)))
@@ -749,7 +779,7 @@ alone clears the missing entry without introducing a new failure."
                     '(("fence" 1 1 3 2 5)))))))
 
 (ert-deftest md-block-conformance-parsed-blocks ()
-  "Check fences, tables and footnote order and guard earlier successes."
+  "Check parsed blocks and footnote order and guard earlier successes."
   (let* ((md-render-block-parser 'elisp)
          (baseline (with-temp-buffer
                      (insert-file-contents
@@ -764,7 +794,7 @@ alone clears the missing entry without introducing a new failure."
              (unless (equal (nth 4 expected) (nth 4 actual))
                (push (format "%s:%d footnotes" (car case) (cadr case))
                      mismatches))
-             (dolist (kind '("fence" "table"))
+             (dolist (kind '("fence" "table" "heading" "thematic_break"))
                (unless (equal (md-block-conformance--spans expected kind)
                               (md-block-conformance--spans actual kind))
                  (push (format "%s:%d %s" (car case) (cadr case) kind)
@@ -806,6 +836,77 @@ alone clears the missing entry without introducing a new failure."
          (dolist (kind '("fence" "table"))
            (should (equal (md-block-conformance--spans expected kind)
                           (md-block-conformance--spans actual kind)))))))))
+
+(ert-deftest md-block-conformance-heading-markers ()
+  "Separate Setext underlines from rules and literal dashes in containers."
+  (let ((md-render-block-parser 'elisp))
+    (md-block-conformance--compare
+     '((headings 1 "> z1\n--\n> =\n")
+       (headings 2 "- z1\n--\n---\n")
+       (headings 3 "[r]: /url\n---\n=\n")
+       (headings 4 "[r]: /url\nz1\n==\n")
+       (headings 5 "- > #### z1 ###\n  > _ _ _\n")
+       (headings 6 "  # z1 \\###\n\n## ###\n\n####### z2\n\n### z3#")
+       (headings 7 "- [ ] \nz1\n---\n")
+       (headings 8 "1. [X]\t\nz1\n===\n")
+       (headings 9 "- [x]   \n  z1\n  ---\n")
+       (headings 10 "- [ ]\nz1\n---\n")
+       (headings 11 "> - [ ] \n> z1\n> ---\n"))
+     (lambda (case expected actual)
+       (ert-info ((nth 2 case))
+         (dolist (kind '("heading" "thematic_break"))
+           (should (equal (md-block-conformance--spans expected kind)
+                          (md-block-conformance--spans actual kind)))))))))
+
+(defun md-block-conformance--preview-outline ()
+  "Return heading probe levels and the number of visible horizontal rules."
+  (goto-char (point-min))
+  (let (titles (rules 0))
+    (while (re-search-forward "z[0-9]+" nil t)
+      (let* ((pos (match-beginning 0))
+             (faces (ensure-list (get-text-property pos 'face)))
+             (level (cl-position-if (lambda (face) (memq face faces))
+                                    md-mode--heading-faces)))
+        (when level
+          (push (cons (match-string-no-properties 0) (1+ level)) titles))))
+    (goto-char (point-min))
+    (while-let ((match (text-property-search-forward 'display)))
+      (let ((text (prop-match-value match)))
+        (when (and (stringp text) (not (string-empty-p text))
+                   (equal (get-text-property 0 'face text) '(:underline t)))
+          (cl-incf rules))))
+    (list (nreverse titles) rules)))
+
+(defun md-block-conformance--expected-outline (expected)
+  "Project heading probes and rule count from the EXPECTED block tree."
+  (list (cl-loop for (_ _ _ _ level title)
+                 in (md-block-conformance--spans expected "heading")
+                 append (mapcar (lambda (token) (cons token level))
+                                (md-block-conformance--tokens title t)))
+        (length (md-block-conformance--spans expected "thematic_break"))))
+
+(ert-deftest md-block-conformance-heading-round-trips ()
+  "Check the rendered outline and restoration in both native previews."
+  (let ((md-render-render-functions nil))
+    (md-block-conformance--compare
+     (cl-loop for i from 1 to 512
+              collect (list 'headings i
+                            (md-block-conformance--generate 'headings i 1)))
+     (lambda (case expected _actual)
+       (dolist (parser '(regexp elisp))
+         (ert-info ((format "%s headings:%d" parser (cadr case)))
+           (with-temp-buffer
+             (insert (nth 2 case))
+             (md-mode)
+             (setq-local md-mode-inline-parser parser
+                         md-render-block-parser 'elisp)
+             (md-mode-render)
+             (should (equal (md-block-conformance--expected-outline expected)
+                            (md-block-conformance--preview-outline)))
+             (should (equal (nth 2 case)
+                            (md-render-reconstruct (point-min) (point-max))))
+             (md-mode-show-source)
+             (should (equal (nth 2 case) (buffer-string))))))))))
 
 (ert-deftest md-block-conformance-table-round-trips ()
   "Render every generated table and reconstruct without a snapshot."

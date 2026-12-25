@@ -65,6 +65,21 @@
                         nil))
     (nreverse results)))
 
+(defun md-render--prepare-outline (force)
+  "Protect parsed rules and track headings before inline replacements.
+With FORCE, include a final heading without a terminating newline."
+  (let (headings)
+    (dolist (node (plist-get (md-parse-block-document) :nodes))
+      (pcase (plist-get node :type)
+        ('heading
+         (when (or force (< (plist-get node :block-end) (point-max)))
+           (push (md-render--track-heading node) headings)))
+        ('thematic-break
+         ;; Protect spaced rules such as * * * from regexp emphasis.
+         (md-render--draw-divider (plist-get node :start) (plist-get node :end)
+                                  (memq 'quote (plist-get node :parents))))))
+    headings))
+
 (cl-defun md-render-replace-markup (&key force (render-images t)
                                          (highlight-blocks t)
                                          image-cache-directory
@@ -98,10 +113,11 @@ Use it on fresh source, before any markup has been rendered."
                (source-ranges (md-render-sort-ranges
                                (md-render--block-ranges
                                 (alist-get :source-blocks context))))
-               (tables (when (and md-render-prettify-tables
-                                  (eq md-render-block-parser 'elisp))
+               (parsed (eq md-render-block-parser 'elisp))
+               (tables (when (and parsed md-render-prettify-tables)
                          (mapcar #'md-render--track-table
                                  (md-render--find-tables source-ranges))))
+               (headings (when parsed (md-render--prepare-outline force)))
                (md-render--rewrite-regions (md-render--table-regions tables))
                (results (when md-render-render-functions
                           (md-render--run-render-functions context)))
@@ -115,7 +131,7 @@ Use it on fresh source, before any markup has been rendered."
                                              results)))
           (unless inline-renderer
             (md-render--style-emphasis avoid-ranges))
-          (md-render--style-headings avoid-ranges)
+          (unless parsed (md-render--style-headings avoid-ranges))
           (md-render--style-inline-code (alist-get :code-spans context)
                                         source-ranges)
           (unless inline-renderer
@@ -123,11 +139,12 @@ Use it on fresh source, before any markup has been rendered."
           (when render-images
             (md-render--style-images avoid-ranges image-cache-directory)
             (md-render--style-image-paths avoid-ranges))
-          (md-render--style-dividers avoid-ranges)
+          (unless parsed (md-render--style-dividers avoid-ranges))
           (md-render--style-callouts avoid-ranges)
           (md-render--style-blockquotes avoid-ranges)
-          (if (eq md-render-block-parser 'elisp)
+          (if parsed
               (progn
+                (md-render--style-parsed-headings headings)
                 ;; Replacing a panel can move the next line's first marker.
                 (md-render--style-tables tables defer-tables)
                 (md-render--style-parsed-blocks blocks highlight-blocks))
