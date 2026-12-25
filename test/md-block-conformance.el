@@ -197,8 +197,13 @@ The renderer includes leading indentation and, for fences, a newline."
           (column (1+ (- (position-bytes (point)) (position-bytes (pos-bol))))))
       (goto-char end)
       (when (eq (char-before) ?\n) (backward-char))
-      (list kind (cl-loop for parent in parents
-                          sum (if (eq parent 'quote) 1 2))
+      ;; cmark-gfm moves each referenced definition to the document root.
+      (list kind (cl-loop with depth = 0
+                          for parent in parents
+                          do (cond ((consp parent) (setq depth 1))
+                                   ((eq parent 'quote) (cl-incf depth))
+                                   (t (cl-incf depth 2)))
+                          finally return depth)
             line column (line-number-at-pos)
             (- (position-bytes (point)) (position-bytes (pos-bol)))))))
 
@@ -218,6 +223,14 @@ The renderer includes leading indentation and, for fences, a newline."
                               "table" (plist-get table :start)
                               (plist-get table :end)
                               (plist-get table :parents))))))
+
+(defun md-block-conformance--note-lines ()
+  "Return referenced definition line numbers in order of first use."
+  (let* ((notes (plist-get (md-parse-block-document) :footnotes))
+         (used (seq-filter (lambda (note) (plist-get note :number)) notes)))
+    (cl-loop for note in (seq-sort-by (lambda (note) (plist-get note :number))
+                                      #'< used)
+             collect (line-number-at-pos (plist-get note :start)))))
 
 (defun md-block-conformance--actual (source probes)
   "Project the current scanner's prose ranges and optional PROBES in SOURCE."
@@ -247,7 +260,8 @@ The renderer includes leading indentation and, for fences, a newline."
       (let ((blocks (md-block-conformance--renderer)))
         (unless (equal source (buffer-string))
           (error "Block detection changed the input"))
-        (list groups (sort styles #'string<) blocks)))))
+        (list groups (sort styles #'string<) blocks nil
+              (and parsed (md-block-conformance--note-lines)))))))
 
 (defun md-block-conformance--field ()
   "Read one NUL-terminated field, failing on truncated output."
@@ -255,8 +269,8 @@ The renderer includes leading indentation and, for fences, a newline."
     (search-forward "\0")
     (buffer-substring start (1- (point)))))
 
-;; Both results start with (GROUPS STYLES BLOCKS).  Only the reference
-;; appends raw prose leaves.  BLOCKS are preorder records with a type,
+;; Both results are (GROUPS STYLES BLOCKS LEAVES FOOTNOTE-LINES).
+;; Only the reference includes LEAVES.  BLOCKS are records with a type,
 ;; depth, start line and column, and end line and column.  Renderer
 ;; records cover fences and tables, with parents in the opt-in parser.
 (defun md-block-conformance--expected (probes)
@@ -282,12 +296,15 @@ The renderer includes leading indentation and, for fences, a newline."
                                            name value text) styles))))))
     ;; cmark moves referenced footnotes to the end.  Keep source order,
     ;; including the original order of cells on the same line.
-    (setq leaves (cl-stable-sort (nreverse leaves) #'< :key #'car))
+    (setq leaves (cl-stable-sort (nreverse leaves) #'< :key #'car)
+          blocks (nreverse blocks))
     (list (cl-loop for (_ _ text) in leaves
                    for tokens = (md-block-conformance--tokens text probes)
                    when tokens collect tokens)
           (sort styles #'string<)
-          (nreverse blocks) leaves)))
+          blocks leaves
+          (cl-loop for (kind _ line) in blocks
+                   when (equal kind "footnote_definition") collect line))))
 
 (defun md-block-conformance--compare (cases function)
   "Compare CASES and pass each case and both results to FUNCTION."
@@ -732,7 +749,7 @@ alone clears the missing entry without introducing a new failure."
                     '(("fence" 1 1 3 2 5)))))))
 
 (ert-deftest md-block-conformance-parsed-blocks ()
-  "Check fences and tables against the reference and guard earlier successes."
+  "Check fences, tables and footnote order and guard earlier successes."
   (let* ((md-render-block-parser 'elisp)
          (baseline (with-temp-buffer
                      (insert-file-contents
@@ -744,6 +761,9 @@ alone clears the missing entry without introducing a new failure."
           (md-block-conformance--scores
            1 512
            (lambda (case expected actual)
+             (unless (equal (nth 4 expected) (nth 4 actual))
+               (push (format "%s:%d footnotes" (car case) (cadr case))
+                     mismatches))
              (dolist (kind '("fence" "table"))
                (unless (equal (md-block-conformance--spans expected kind)
                               (md-block-conformance--spans actual kind))
@@ -764,6 +784,28 @@ alone clears the missing entry without introducing a new failure."
     (when mismatches
       (ert-fail (concat "Block mismatches in "
                         (string-join (nreverse mismatches) ", "))))))
+
+(ert-deftest md-block-conformance-footnotes ()
+  "Check resolution, numbering and nested blocks against cmark-gfm."
+  (let ((md-render-block-parser 'elisp))
+    (md-block-conformance--compare
+     `((footnotes 1 "z1[^B][^b] z2[^a]\n\n[^a]: *z3*\n[^b]:z4\n[^A]: z5\n")
+       (footnotes 2 "z1[^a]\n\n> [^a]:\n>     ~~~\n>     z2\n>     ~~~\n")
+       (footnotes 3 "z1[^a]\n\n- [^a]:\n      h|b\n      -|-\n      z2|z3\n")
+       (footnotes 4 "z1[^a]\n\n[^a]: z2[^b]\n\n[^b]: **z3**\n")
+       (footnotes 5 "`[^a]` \\[^b] [^c](/u)\n\n[^a]: z1\n[^b]: z2\n[^c]: z3\n")
+       (footnotes 6 ,(concat "z1[^a<b] [^x<i>] [^a`b`]\n\n"
+                             "[^a<b]: z2\n[^x<i>]: z3\n[^a`b`]: z4\n"))
+       (footnotes 7 "[^m]:[^m]:z1[^m]\n")
+       (footnotes 8 "z1[^m]\n\n[^m]: z2\n    [^M]: *z3*\n\n[^m]: z4\n")
+       (footnotes 9 "[^m]: z1[^m]\n\n[^m]:[^m]: *z2*\n"))
+     (lambda (case expected actual)
+       (ert-info ((nth 2 case))
+         (should (equal (nth 4 expected) (nth 4 actual)))
+         (should (eq ?. (md-block-conformance--result expected actual)))
+         (dolist (kind '("fence" "table"))
+           (should (equal (md-block-conformance--spans expected kind)
+                          (md-block-conformance--spans actual kind)))))))))
 
 (ert-deftest md-block-conformance-table-round-trips ()
   "Render every generated table and reconstruct without a snapshot."

@@ -269,6 +269,26 @@ destinations can also continue across quoted lines. The parser collects
 reference definitions before resolving links and parses inline styles
 separately within each table cell.
 
+With both parsers set to `elisp`, the preview numbers footnotes in order
+of first use. For example, both markers below appear as `[1]`. Press
+`RET` or click the reference to visit the definition. Activate the
+definition to return to the first reference.
+
+```markdown
+Use this[^source].
+
+[^source]: A *note*.
+
+    More text.
+```
+
+Definitions stay where you wrote them. Repeated references share a
+number. If several definitions use the same label, the first to close
+wins. A nested definition therefore takes precedence over its parent.
+Missing references stay literal. Unused and duplicate definitions remain
+visible and their prose skips inline styling. Switching back restores
+the original labels.
+
 Use `(setq-local md-render-block-parser 'regexp)` to return to the
 default. See the [block report](test/block-conformance.md) for results.
 
@@ -533,8 +553,8 @@ Here is a ready-to-copy configuration with the main commands grouped under
 for every `markdown-mode` workflow. It currently targets common Markdown and
 GitHub-style authoring and associates itself with `.md` files.
 
-Browser preview, HTML export, wiki links, footnotes, and the broader dialect
-coverage of `markdown-mode` are outside its present scope.
+Browser preview, HTML export, wiki links and the broader dialect coverage
+of `markdown-mode` are outside its present scope.
 
 Fenced code receives a block face in Edit view. Language-specific syntax
 highlighting remains a Rendered-view feature.

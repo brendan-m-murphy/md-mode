@@ -476,11 +476,26 @@ each search to the surrounding text and preserve nested span order."
                                   (point)))))))
         (goto-char end)))))
 
-(defun md-parse-inline--paragraph (references &optional cell)
+(defun md-parse-inline--footnote (start end notes)
+  "Look up a bracketed footnote from START to END in NOTES.
+Only a text label can match.  A code span or HTML element breaks it."
+  (when (and (eq (char-after (1+ start)) ?^)
+             (<= 4 (- end start) 1002))
+    (let ((label (buffer-substring-no-properties (+ start 2) (1- end))))
+      (unless (string-match-p (rx (any "[]\n")) label)
+        (let ((case-fold-search nil))
+          (gethash (md-parse-inline--key
+                    (replace-regexp-in-string md-parse-inline--destination-escape
+                                              #'md-parse-inline--decode-escape
+                                              label t t))
+                   notes))))))
+
+(defun md-parse-inline--paragraph (references &optional cell notes)
   "Parse one narrowed paragraph with REFERENCES and return inline spans.
-When CELL is non-nil, apply table escaping to autolink targets."
+When CELL is non-nil, apply table escaping to autolink targets.
+With NOTES, also emit footnote references for the block resolver."
   (goto-char (point-min))
-  (let (addresses brackets runs spans last-link)
+  (let (addresses brackets runs spans last-link (last-nontext 0))
     (while (re-search-forward md-parse-inline--token nil t)
       (let ((start (match-beginning 0)))
         (pcase (char-after start)
@@ -491,8 +506,9 @@ When CELL is non-nil, apply table escaping to autolink targets."
           (?`
            (skip-chars-forward "`")
            (let ((width (- (point) start)) (resume (point)))
-             (unless (cl-loop while (re-search-forward "`+" nil t)
-                              thereis (= width (- (point) (match-beginning 0))))
+             (if (cl-loop while (re-search-forward "`+" nil t)
+                          thereis (= width (- (point) (match-beginning 0))))
+                 (setq last-nontext start)
                (goto-char resume))))
           (?$ (md-parse-inline--skip-math start))
           ((or ?* ?_ ?~)
@@ -503,23 +519,30 @@ When CELL is non-nil, apply table escaping to autolink targets."
           (?\]
            (when brackets
              (pcase-let ((`(,open ,bottom ,image) (pop brackets)))
-               (when-let* (((or image (null last-link) (> open last-link)))
-                           (target (md-parse-inline--link open references)))
-                 ;; An explicit label takes precedence over bare email.
-                 (while (and addresses (> (car addresses) open))
-                   (pop addresses))
-                 (let (label)
-                   (while (not (eq runs bottom)) (push (pop runs) label))
-                   (unless image
-                     (setq spans (nconc (md-parse-inline--emphasis label) spans)
-                           last-link open)
-                     (push (list 'link open (1+ open) start (cdr target)
-                                 (car target)) spans))
-                   (goto-char (cdr target)))))))
+               (let* ((target (and (or image (null last-link) (> open last-link))
+                                   (md-parse-inline--link open references)))
+                      (note (and notes (not target) (> open last-nontext)
+                                 (md-parse-inline--footnote open (point) notes))))
+                 (when (or target note)
+                   ;; Explicit labels take precedence over bare email.
+                   (while (and addresses (> (car addresses) open))
+                     (pop addresses))
+                   (let (label)
+                     (while (not (eq runs bottom)) (push (pop runs) label))
+                     (cond
+                      (note
+                       (push (list 'footnote open open (point) (point) note)
+                             spans))
+                      ((not image)
+                       (setq spans (nconc (md-parse-inline--emphasis label) spans)
+                             last-link open)
+                       (push (list 'link open (1+ open) start (cdr target)
+                                   (car target)) spans))))
+                   (when target (goto-char (cdr target))))))))
           (?< (if-let* ((end (md-parse-inline--html-end start)))
-                  (goto-char end)
+                  (progn (setq last-nontext start) (goto-char end))
                 (when-let* ((link (md-parse-inline--angle-autolink start cell)))
-                  (setq last-link start)
+                  (setq last-link start last-nontext start)
                   (push link spans))))
           (_
            (unless brackets
@@ -565,9 +588,12 @@ With BOUNDED input the block parser has already delimited the paragraph."
         (when quoted
           (setq label (replace-regexp-in-string
                        (rx "\n" (** 0 3 " ") ">") "\n" label)))
-        ;; Single-line footnote definitions belong to GFM.
-        (when-let* (((not (string-match-p (rx string-start "^" (+ nonl) string-end)
-                                          label)))
+        ;; The block pass has already consumed footnote markers.  Other
+        ;; caret labels (for example one containing a space) can be links.
+        (when-let* (((or bounded
+                         (not (string-match-p
+                               (rx string-start "^" (+ nonl) string-end)
+                               label))))
                     (key (md-parse-inline--key label))
                     (url (md-parse-inline--target t quoted))
                     ((or bounded
@@ -576,15 +602,16 @@ With BOUNDED input the block parser has already delimited the paragraph."
             (puthash key url references))
           (point))))))
 
-(defun md-parse-inline--item-indent (paragraph)
+(defun md-parse-inline--item-indent (paragraph &optional lists-only)
   "Advance past an item marker and return (FIRST . CONTINUATION) columns.
 Footnote text starts after the label and padding, but later lines
 need four columns from the marker.  List items use the same column
 on every line.  Only a number equal to one can interrupt PARAGRAPH.
 Five or more spaces after a list marker mean one space of padding
-followed by code."
+followed by code.  With LISTS-ONLY, leave footnotes to the block parser."
   (cond
-   ((looking-at (rx "[^" (+ (not (any "]\n"))) "]:" (or blank line-end)))
+   ((and (not lists-only)
+         (looking-at (rx "[^" (+ (not (any "]\n"))) "]:" (or blank line-end))))
     (let ((continuation (+ (current-column) 4)))
       (goto-char (match-end 0))
       (skip-chars-forward " \t")
@@ -753,8 +780,8 @@ lines so indentation is measured from the enclosing item."
         (setq begin next)))
     (nreverse parts)))
 
-(defun md-parse-inline--node-spans (node references)
-  "Parse NODE with REFERENCES and map logical spans to physical positions."
+(defun md-parse-inline--node-spans (node references &optional notes)
+  "Parse NODE with REFERENCES and optional NOTES, returning source spans."
   (let ((lines (plist-get node :lines)))
     ;; Most paragraphs are a single contiguous slice.  Only construct
     ;; logical text when a continuation actually skips a source prefix.
@@ -764,7 +791,7 @@ lines so indentation is measured from the enclosing item."
         (save-restriction
           (narrow-to-region (plist-get node :start) (plist-get node :end))
           (md-parse-inline--paragraph
-           references (eq (plist-get node :type) 'cell)))
+           references (eq (plist-get node :type) 'cell) notes))
       (let ((source (current-buffer)))
         (with-temp-buffer
           (pcase-dolist (`(,begin ,end ,padding) lines)
@@ -775,7 +802,7 @@ lines so indentation is measured from the enclosing item."
                         (buffer-substring-no-properties begin end)))
               (put-text-property start (point) 'md-parse-offset (- begin start))))
           (cl-mapcan #'md-parse-inline--project
-                     (md-parse-inline--paragraph references)))))))
+                     (md-parse-inline--paragraph references nil notes)))))))
 
 (autoload 'md-parse-block-document "md-parse-block")
 

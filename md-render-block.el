@@ -325,14 +325,19 @@ The match data then covers the closing line."
       ;; A media backend may already have replaced the fenced source.
       (when (and (alist-get :complete block) (< start end)
                  (not (get-text-property start 'md-render-frozen)))
-        (md-render--render-source-block
-         :open-start start :close-end end :logical-body (alist-get :body block)
-         :label-prefix
-         (let* ((node (alist-get :fence block))
-                (width (- (plist-get node :open) (plist-get node :start)))
-                (prefix (buffer-substring-no-properties start (+ start width))))
-           (replace-regexp-in-string ">" "┃" prefix))
-         :language (alist-get :language block) :highlight highlight)))))
+        (let* ((node (alist-get :fence block))
+               (width (- (plist-get node :open) (plist-get node :start)))
+               (open (+ start width))
+               ;; Keep a definition's jump target outside the copy button.
+               (note (text-property-not-all
+                      start open 'md-render-note-definition nil)))
+          (md-render--render-source-block
+           :open-start (if note open start) :close-end end
+           :logical-body (alist-get :body block)
+           :label-prefix (unless note
+                           (replace-regexp-in-string
+                            ">" "┃" (buffer-substring-no-properties start open)))
+           :language (alist-get :language block) :highlight highlight))))))
 
 (cl-defun md-render--render-source-block
     (&key open-start body-start close-start close-end language highlight
