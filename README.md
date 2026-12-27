@@ -255,7 +255,10 @@ source keeps the original indentation and the single `>`.
 ```
 
 A literal `>` in indented code or a raw HTML block stays visible.
-Callouts use their own padding, and a quoted fence gets a code panel.
+Callouts keep their padding on continuation lines and resume after a
+quoted code panel. Wrapped lines keep the indentation after the last
+quote marker. A line that omits an inner marker keeps the bar spacing
+of the previous line.
 
 Both native previews use the parsed headings and horizontal rules.
 This includes `#` headings inside lists and quotes, multiline underlined

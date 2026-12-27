@@ -147,7 +147,7 @@ Use it on fresh source, before any markup has been rendered."
             (md-render--style-images avoid-ranges image-cache-directory)
             (md-render--style-image-paths avoid-ranges))
           (unless parsed (md-render--style-dividers avoid-ranges))
-          (md-render--style-callouts avoid-ranges quotes)
+          (md-render--style-callouts avoid-ranges quotes blocks)
           (if parsed
               (progn
                 (md-render--style-parsed-quotes quotes)

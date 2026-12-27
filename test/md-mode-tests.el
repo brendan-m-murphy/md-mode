@@ -1021,25 +1021,57 @@
       (should (eq (get-text-property (1- (point)) 'md-render-callout) 'TIP))
       (should (equal source (md-render-reconstruct (point-min) (point-max)))))))
 
-(ert-deftest md-mode-parsed-quote-callout-boundary ()
-  "End callout padding before a literal marker or a quoted code panel."
-  (with-temp-buffer
-    (let ((source (concat "> [!NOTE]\n>\n    > literal\n\n"
-                          "> [!TIP]\n> ~~~\n> code\n> ~~~\n> after\n")))
-      (insert source)
+(ert-deftest md-mode-parsed-quote-wrap-spacing ()
+  "Preserve indentation and reuse the spacing of omitted quote markers."
+  (dolist (parser '(regexp elisp))
+    (with-temp-buffer
+      (insert ">   - nested\n> \ttext\n\n>> adjacent\n> partial\nlazy\n\n"
+              "> >  > spaced\n> shortened\n")
       (md-mode)
-      (setq-local md-render-block-parser 'elisp md-mode-inline-parser 'elisp)
+      (setq-local md-render-block-parser 'elisp md-mode-inline-parser parser)
       (md-mode-render)
       (goto-char (point-min))
-      (search-forward "literal")
-      (should-not (get-text-property (pos-bol) 'md-render-callout))
-      (search-forward "┃ snippet")
-      (should-not (get-text-property (pos-bol) 'md-render-callout))
-      (search-forward "code")
-      (should (equal (md-render-source-block-at-point (1- (point))) "code"))
-      (search-forward "after")
-      (should (equal (get-text-property (pos-bol) 'display) "┃"))
-      (should (equal source (md-render-reconstruct (point-min) (point-max)))))))
+      (pcase-dolist (`(,text ,prefix)
+                     '(("nested" "  ┃   ") ("text" "  ┃ \t")
+                       ("adjacent" "  ┃┃ ") ("partial" "  ┃┃ ")
+                       ("lazy" "  ┃┃ ") ("shortened" "  ┃ ┃  ┃ ")))
+        (search-forward text)
+        (should (equal (get-text-property (pos-bol) 'wrap-prefix) prefix)))
+      (goto-char (point-min))
+      (search-forward "partial")
+      (should (equal (get-text-property (pos-bol) 'display) "┃┃")))))
+
+(ert-deftest md-mode-parsed-quote-callout-boundary ()
+  "Keep callouts across code and lazy text but stop at a new container."
+  (dolist (parser '(regexp elisp))
+    (with-temp-buffer
+      (let ((source (concat "> [!NOTE]\n>\n    > literal\n\n"
+                            "> [!TIP]\n> run\n> ~~~\n> code\n> ~~~\n"
+                            "> after\nlazy\n- > separate\n\n"
+                            "> [!NOTE]\n> body\n~~~\ntext\n~~~\n> ordinary\n")))
+        (insert source)
+        (md-mode)
+        (setq-local md-render-block-parser 'elisp md-mode-inline-parser parser)
+        (md-mode-render)
+        (goto-char (point-min))
+        (search-forward "literal")
+        (should-not (get-text-property (pos-bol) 'md-render-callout))
+        (search-forward "┃ snippet")
+        (should-not (get-text-property (pos-bol) 'md-render-callout))
+        (search-forward "code")
+        (should (equal (md-render-source-block-at-point (1- (point))) "code"))
+        (search-forward "after")
+        (should (eq (get-text-property (pos-bol) 'md-render-callout) 'TIP))
+        (search-forward "lazy")
+        (should (eq (get-text-property (pos-bol) 'md-render-callout) 'TIP))
+        (should (equal (get-text-property (pos-bol) 'line-prefix) "    "))
+        (search-forward "separate")
+        (should-not (get-text-property (pos-bol) 'md-render-callout))
+        (search-forward "ordinary")
+        (should (equal (get-text-property (pos-bol) 'display) "┃"))
+        (should (equal source (md-render-reconstruct (point-min) (point-max))))
+        (md-mode-show-source)
+        (should (equal source (buffer-string)))))))
 
 (ert-deftest md-mode-paragraph-link-slices ()
   "Keep quote markers visible and unlinked inside labels and destinations."
