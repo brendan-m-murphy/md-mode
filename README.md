@@ -244,6 +244,22 @@ the logical body without container prefixes. The same bounds guide
 source folding, highlighting and heading navigation. Unclosed blocks
 stay protected in source form.
 
+Both native previews draw quote bars from the parsed Markdown. In the
+example below, the quote starts inside a list item and continues on the
+next line even though that line omits the marker. Switching back to
+source keeps the original indentation and the single `>`.
+
+```markdown
+- > first line
+  and its continuation
+```
+
+A literal `>` in indented code or a raw HTML block stays visible.
+Callouts keep their padding on continuation lines and resume after a
+quoted code panel. Wrapped lines keep the indentation after the last
+quote marker. A line that omits an inner marker keeps the bar spacing
+of the previous line.
+
 Both native previews use the parsed headings and horizontal rules.
 This includes `#` headings inside lists and quotes, multiline underlined
 headings, and rules with spaces between the markers. For example, the
@@ -632,7 +648,7 @@ The renderer is split by concern and built on TextUI:
 | --- | --- |
 | `md-render.el` | Entry points: `md-render-replace-markup`, `md-render-convert` |
 | `md-render-core.el` | Faces, options, protected ranges, render context, reconstruction, streaming watermark |
-| `md-parse-block.el` | Optional block pass for paragraphs, definitions, headings, tables and code fences |
+| `md-parse-block.el` | Optional block pass for paragraphs, quotes, definitions, headings, tables and code fences |
 | `md-parse-inline.el` | Pure Elisp parser returning source ranges for links and emphasis |
 | `md-parse-entities.el` | HTML named character references for link destinations |
 | `md-render-inline.el` | Emphasis, headings, inline code, links and source-range styling |

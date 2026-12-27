@@ -118,6 +118,13 @@ Use it on fresh source, before any markup has been rendered."
                          (mapcar #'md-render--track-table
                                  (md-render--find-tables source-ranges))))
                (headings (when parsed (md-render--prepare-outline force)))
+               (quotes (when parsed
+                         (cl-loop for (start markers missing)
+                                  in (plist-get (md-parse-block-document)
+                                                :quote-lines)
+                                  collect (list (copy-marker start)
+                                                (mapcar #'copy-marker markers)
+                                                missing))))
                (md-render--rewrite-regions (md-render--table-regions tables))
                (results (when md-render-render-functions
                           (md-render--run-render-functions context)))
@@ -140,14 +147,15 @@ Use it on fresh source, before any markup has been rendered."
             (md-render--style-images avoid-ranges image-cache-directory)
             (md-render--style-image-paths avoid-ranges))
           (unless parsed (md-render--style-dividers avoid-ranges))
-          (md-render--style-callouts avoid-ranges)
-          (md-render--style-blockquotes avoid-ranges)
+          (md-render--style-callouts avoid-ranges quotes blocks)
           (if parsed
               (progn
+                (md-render--style-parsed-quotes quotes)
                 (md-render--style-parsed-headings headings)
                 ;; Replacing a panel can move the next line's first marker.
                 (md-render--style-tables tables defer-tables)
                 (md-render--style-parsed-blocks blocks highlight-blocks))
+            (md-render--style-blockquotes avoid-ranges)
             (md-render--style-source-blocks highlight-blocks)
             (when md-render-prettify-tables
               (md-render--style-tables (md-render--find-tables source-ranges)

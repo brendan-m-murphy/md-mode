@@ -908,6 +908,60 @@ alone clears the missing entry without introducing a new failure."
              (md-mode-show-source)
              (should (equal (nth 2 case) (buffer-string))))))))))
 
+(defun md-block-conformance--quote-bars ()
+  "Count the preview bars per line and check the same depth on wraps."
+  (goto-char (point-min))
+  (let (depths)
+    (while (not (eobp))
+      (let ((bars (cl-count ?┃ (or (get-text-property (point) 'line-prefix) "")))
+            (wrap (get-text-property (point) 'wrap-prefix))
+            (end (pos-eol)))
+        (while (< (point) end)
+          (let ((display (get-text-property (point) 'display)))
+            (when (stringp display)
+              (cl-incf bars (cl-count ?┃ display))))
+          (goto-char (next-single-property-change (point) 'display nil end)))
+        (should (= bars (cl-count ?┃ (or wrap ""))))
+        (push bars depths))
+      (forward-line))
+    (nreverse depths)))
+
+(defun md-block-conformance--quote-depths (expected lines)
+  "Count enclosing quotes in EXPECTED for each of the LINES of source."
+  (let ((spans (md-block-conformance--spans expected "block_quote")))
+    (cl-loop for line from 1 to lines
+             collect (cl-count-if (lambda (span)
+                                    (<= (nth 2 span) line (nth 4 span)))
+                                  spans))))
+
+(ert-deftest md-block-conformance-quote-round-trips ()
+  "Compare rendered quote depth with cmark-gfm and restore the source."
+  (let ((md-render-render-functions nil))
+    (md-block-conformance--compare
+     (cl-loop for i from 1 to 512
+              collect (list 'quotes i
+                            (md-block-conformance--generate 'quotes i 1)))
+     (lambda (case expected _actual)
+       (let ((source (nth 2 case)))
+         (dolist (parser '(regexp elisp))
+           (ert-info ((format "%s quotes:%d" parser (cadr case)))
+             (with-temp-buffer
+               (insert source)
+               (md-mode)
+               (setq-local md-mode-inline-parser parser
+                           md-render-block-parser 'elisp)
+               (let ((lines (count-lines (point-min) (point-max))))
+                 (md-mode-render)
+                 ;; Regexp links can collapse a multiline destination.
+                 (when (eq parser 'elisp)
+                   (should (equal (md-block-conformance--quote-bars)
+                                  (md-block-conformance--quote-depths
+                                   expected lines)))))
+               (should (equal source (md-render-reconstruct
+                                      (point-min) (point-max))))
+               (md-mode-show-source)
+               (should (equal source (buffer-string)))))))))))
+
 (ert-deftest md-block-conformance-table-round-trips ()
   "Render every generated table and reconstruct without a snapshot."
   (let ((md-render-render-functions nil))

@@ -21,6 +21,7 @@ flowchart TD
     Blocks -->|Fence index| Fences["md-parse-block-fences"]
     Fences -->|Code bodies and source bounds| Native
     Blocks -->|Heading titles, levels and rules| Native
+    Blocks -->|Quote markers and continuation depth| Native
     Blocks -->|Table index| Rows["md-parse-block-tables"]
     Rows -->|Rows and cell bounds| Native
     Render --> Choice{"Inline parser"}
@@ -74,6 +75,14 @@ its definition plist.
 For example, `1. > - *a` followed by `   >   b*` has the parent path
 `(3 quote 2)`. Its logical text is `*a\nb*`. A lazy continuation
 can omit a marker while still contributing a line to the same paragraph.
+
+The `:quote-lines` index records the line start, explicit marker positions
+and the number of omitted quote levels on each quoted line outside fences.
+The renderer tracks those positions through inline edits. It replaces
+each marker visually with a bar and uses `line-prefix` for a line with
+no markers. Wrapped text keeps the bars and indentation through
+`wrap-prefix`. Fenced code panels handle their own prefixes.
+
 Closing a paragraph collects leading definitions into `:references`.
 The second pass can then resolve forward links with the first matching
 definition.

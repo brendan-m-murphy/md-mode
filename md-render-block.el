@@ -97,80 +97,114 @@ as on some terminals, fall back to `md-render-callout'."
           md-render-callout)
       'md-render-callout)))
 
-(defun md-render--style-callouts (avoid-ranges)
-  "Render GitHub callout blocks outside AVOID-RANGES."
-  (let ((case-fold-search nil))
-    (goto-char (point-min))
-    (while (re-search-forward
-            (concat "^[ \t]*\\(>[ \t]+\\)\\(\\[!"
-                    "\\(NOTE\\|TIP\\|IMPORTANT\\|WARNING\\|CAUTION\\)"
-                    "\\]\\)[ \t]*\n")
-            nil t)
-      (let ((start (match-beginning 0))
-            (marker-end (match-end 1))
-            (title-start (match-beginning 2))
-            (title-end (match-end 2))
-            (kind (intern (match-string-no-properties 3))))
-        (unless (md-render-in-avoid-range-p start (point) avoid-ranges)
-          (while (looking-at "[ \t]*>[^\n]*\n")
-            (goto-char (match-end 0)))
-          (goto-char
-           (md-render--decorate-callout
-            :start start :end (point) :kind kind
-            :title-start title-start :title-end title-end
-            :first-marker-end marker-end)))))))
+(defun md-render--callout-line (quoted)
+  "Read a callout line at point, using QUOTED when parsing blocks.
+Return line and marker bounds, or nil at the end of the callout."
+  (let ((start (point)))
+    (cond
+     ((not (eq md-render-block-parser 'elisp))
+      (when (looking-at "[ \t]*\\(>[ \t]?\\)[^\n]*\n")
+        (list start (goto-char (match-end 0)) (match-beginning 1) (match-end 1))))
+     (quoted
+      (let ((first (car (cadr quoted))))
+        ;; A list introducing a new quote ends the callout.
+        (when (or (null first)
+                  (and (looking-at "[ \t]*\\(>[ \t]?\\)")
+                       (= first (match-beginning 1))))
+          (let ((limit (and first (match-end 1))))
+            (forward-line)
+            (list start (point) first limit))))))))
 
-(cl-defun md-render--decorate-callout
-    (&key start end kind title-start title-end first-marker-end)
-  "Draw the callout from START to END as a KIND panel and return its end.
-TITLE-START and TITLE-END bound the `[!KIND]' marker, which shows the
-kind's title.  Each line's `>' and the blank after it become the
-panel's left padding; on the first line the padding runs to
-FIRST-MARKER-END.  Like a source panel, the callout gets a padding
-line above and below; they are decoration without Markdown source."
+(defun md-render--style-callouts (avoid-ranges quotes blocks)
+  "Render GitHub callouts outside AVOID-RANGES.
+Follow tracked QUOTES across lazy lines and quoted code BLOCKS.
+Leave the fences to the code panel renderer."
+  (let ((case-fold-search nil)
+        (parsed (eq md-render-block-parser 'elisp))
+        (fences (cl-loop for block in blocks
+                         for node = (alist-get :fence block)
+                         when (eq (car (plist-get node :parents)) 'quote)
+                         collect (alist-get :block block))))
+    (cl-flet ((quote-at (start)
+                (while (and quotes (< (caar quotes) start))
+                  (pop quotes))
+                (when (and quotes (= (caar quotes) start))
+                  (car quotes)))
+              (fence-end ()
+                (while (and fences (< (alist-get :start (car fences)) (point)))
+                  (pop fences))
+                (when (and fences (= (alist-get :start (car fences)) (point)))
+                  (alist-get :end (pop fences)))))
+      (goto-char (point-min))
+      (while (re-search-forward
+              (concat "^[ \t]*\\(>[ \t]+\\)\\(\\[!"
+                      "\\(NOTE\\|TIP\\|IMPORTANT\\|WARNING\\|CAUTION\\)"
+                      "\\]\\)[ \t]*\n")
+              nil t)
+        (let* ((start (match-beginning 0))
+               (marker (match-beginning 1))
+               (title-start (match-beginning 2))
+               (title-end (match-end 2))
+               (kind (intern (match-string-no-properties 3)))
+               (lines (list (list start (point) marker (match-end 1)))))
+          (when (and (or (not parsed)
+                         (when-let* ((first (car (cadr (quote-at start)))))
+                           (= first marker)))
+                     (not (md-render-in-avoid-range-p
+                           start (point) avoid-ranges)))
+            (while-let ((line (progn
+                                (while-let ((end (fence-end)))
+                                  (goto-char end))
+                                (unless (eobp)
+                                  (md-render--callout-line (quote-at (point)))))))
+              (push line lines))
+            (goto-char (md-render--decorate-callout
+                        lines kind title-start title-end))))))))
+
+(defun md-render--decorate-callout (lines kind title-start title-end)
+  "Draw LINES as a KIND panel and return its end.
+LINES holds (BEGIN END MARKER MARKER-END) in reverse source order.
+A lazy line has no marker and gets its padding from the line prefix.
+TITLE-START and TITLE-END bound the `[!KIND]' marker."
   (pcase-let* ((`(,title ,accent) (alist-get kind md-render--callout-kinds))
                (face (md-render--callout-face accent))
                (padding (propertize "  " 'face face))
                (prefix (concat "  " padding))
-               (carried (md-render--carry-properties start))
-               (end (copy-marker end)))
-    (add-face-text-property start end face t)
-    (add-text-properties
-     start end
-     `(md-render-callout ,kind
-                         md-render-frozen t
-                         line-prefix "  "
-                         wrap-prefix ,prefix
-                         rear-nonsticky (md-render-callout md-render-frozen)))
+               (start (caar (last lines)))
+               (end (cadar lines))
+               (carried (md-render--carry-properties start)))
+    (pcase-dolist (`(,beg ,limit ,marker ,marker-end) lines)
+      (add-face-text-property beg limit face t)
+      (add-text-properties
+       beg limit
+       `(md-render-callout ,kind
+                           md-render-frozen t
+                           line-prefix ,(if marker "  " prefix)
+                           wrap-prefix ,prefix
+                           rear-nonsticky (md-render-callout md-render-frozen)))
+      (when marker
+        (put-text-property marker marker-end 'display padding)))
     (put-text-property
      title-start title-end 'display
      (propertize title 'face `(md-render-callout-title ,accent ,@(ensure-list
                                                                   face))))
-    (save-excursion
-      (goto-char start)
-      (while (< (point) end)
-        (when (looking-at "[ \t]*\\(>[ \t]?\\)")
-          (put-text-property (match-beginning 1)
-                             (if (= (point) start)
-                                 first-marker-end
-                               (match-end 1))
-                             'display padding))
-        (forward-line 1)))
-    (let ((pad (lambda ()
+    (let ((pad (lambda (&optional before-markers)
                  (let ((from (point)))
-                   (insert (propertize "\n"
-                                       'face face
-                                       'line-prefix prefix
-                                       'wrap-prefix prefix
-                                       'md-render-callout kind
-                                       'md-render-source ""
-                                       'md-render-non-trimmable t
-                                       'rear-nonsticky
-                                       '(md-render-non-trimmable)))
+                   (funcall (if before-markers #'insert-before-markers #'insert)
+                            (propertize "\n"
+                                        'face face
+                                        'line-prefix prefix
+                                        'wrap-prefix prefix
+                                        'md-render-callout kind
+                                        'md-render-source ""
+                                        'md-render-non-trimmable t
+                                        'rear-nonsticky
+                                        '(md-render-non-trimmable)))
                    (when carried
                      (add-text-properties from (point) carried))))))
       (goto-char end)
-      (funcall pad)
+      ;; Keep tracked markers for the next block on its first character.
+      (funcall pad (eq md-render-block-parser 'elisp))
       (let ((after (point)))
         (goto-char start)
         (funcall pad)
@@ -198,13 +232,74 @@ so quotes and panels share one left edge."
             (goto-char start)
             (while (search-forward ">" prefix-end t)
               (put-text-property (1- (point)) (point) 'display bar)))
-          (add-face-text-property start (1- end) 'md-render-blockquote
-                                  (eq md-render-block-parser 'elisp))
+          (add-face-text-property start (1- end) 'md-render-blockquote)
           (add-text-properties
            start end
            `(md-render-frozen t
                               line-prefix "  "
                               wrap-prefix ,(concat "  " markers)
+                              rear-nonsticky (md-render-frozen))))))))
+
+(defun md-render--quote-prefix (start markers missing previous)
+  "Draw MARKERS on the line at START and build its wrap prefix.
+For MISSING levels reuse the spaces and bars of the PREVIOUS line.
+Return the prefix and its per-level parts, outermost first."
+  (let ((pos start) parts
+        (bar (propertize "┃" 'face 'md-render-blockquote-bar)))
+    (dolist (marker markers)
+      (let ((gap (replace-regexp-in-string
+                  "[^ \t]" " " (buffer-substring-no-properties pos marker))))
+        ;; Each adjacent marker needs a distinct display object.
+        (put-text-property marker (1+ marker) 'display (copy-sequence bar))
+        (push (concat gap bar) parts)
+        (pop previous)
+        (setq pos (1+ marker))))
+    (when (> missing 0)
+      (let (omitted)
+        (dotimes (_ missing)
+          (push (or (pop previous) (concat " " bar)) parts)
+          (push (car parts) omitted))
+        (put-text-property (1- pos) pos 'display
+                           (apply #'concat bar (nreverse omitted)))))
+    (goto-char pos)
+    (skip-chars-forward " \t")
+    (setq parts (nreverse parts))
+    (cons (concat "  " (apply #'concat parts)
+                  (buffer-substring-no-properties pos (point)))
+          parts)))
+
+(defun md-render--style-parsed-quotes (quotes)
+  "Decorate tracked QUOTES after inline replacements and callout layout."
+  (let ((bar (propertize "┃" 'face 'md-render-blockquote-bar))
+        wrap previous)
+    (pcase-dolist (`(,start ,markers ,missing) quotes)
+      (goto-char start)
+      (let ((end (pos-eol)))
+        ;; A media replacement can consume an entire line or its markers.
+        (if (or (not (bolp)) (eobp)
+                (get-text-property start 'md-render-callout)
+                (cl-some (lambda (pos)
+                           (or (>= pos end) (not (eq (char-after pos) ?>))))
+                         markers))
+            (setq wrap nil previous nil)
+          ;; Wholly lazy lines inherit indentation when the preceding
+          ;; line had bars.  A callout panel has padding instead.
+          (cond
+           (markers
+            (pcase-let ((`(,prefix . ,parts)
+                         (md-render--quote-prefix start markers missing previous)))
+              (setq wrap prefix previous parts)))
+           ((not wrap)
+            (setq wrap (concat "  " (mapconcat #'identity
+                                               (make-list missing bar) " ")
+                               " "))))
+          (add-face-text-property (or (car markers) start) end
+                                  'md-render-blockquote t)
+          (add-text-properties
+           start (min (point-max) (1+ end))
+           `(md-render-frozen t
+                              line-prefix ,(if markers "  " wrap)
+                              wrap-prefix ,wrap
                               rear-nonsticky (md-render-frozen))))))))
 
 ;;;; Fenced source blocks
